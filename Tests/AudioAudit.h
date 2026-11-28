@@ -34,7 +34,9 @@ float stealJumpRatio();
 // through the references, the level against the same note without Life (dB)
 // and how much the harmonics move (the mean change of harmonics 2 to 16
 // between windows half a second apart, in dB).
-float lifeJumpRatio (const char* table, float& levelDb, float& harmonicMoveDb);
+// With `newShapes`, new shapes arrive on the ring while the note is held (LifeShapes), and their count comes back.
+float lifeJumpRatio (const char* table, float& levelDb, float& harmonicMoveDb, int* newShapes = nullptr, float unitsPerSecond = 0.35f);
+float lifeNoteDifferenceDb (bool frozen);   // two notes in a row at full Life with the tables still: the largest difference between their harmonics, dB
 
 // Oscillator A alone at C7 with the given warp and amount (the audit's alias
 // measure): energy between the harmonics against the harmonics, in dB.

@@ -378,18 +378,137 @@ namespace
         std::printf ("%s\n", failures == 0 ? "TASTE CHECK PASSED" : "TASTE CHECK FAILED");
         return failures == 0 ? 0 : 1;
     }
+
+    // Life in the real plug-in, without a window: new shapes arrive on the tables
+    // while notes play, Freeze holds exactly the wave that is sounding, and that
+    // wave comes back from a saved project and from a saved patch, in another
+    // copy, sample for sample. Runs in a throwaway home (CFFIXED_USER_HOME).
+    int freezeCheck()
+    {
+        using namespace stacks;
+        if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+        {
+            std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+            return 2;
+        }
+        int failures = 0;
+        auto check = [&] (bool ok, const juce::String& what) { std::printf ("  %s  %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+        std::printf ("Freeze check\n");
+        const int sawIndex = waveNames().indexOf ("Saw");
+        auto setParam = [] (StacksAudioProcessor& p, const char* id, float value) { if (auto* param = p.apvts.getParameter (id)) param->setValueNotifyingHost (param->convertTo0to1 (value)); };
+        auto make = [&]
+        {
+            auto p = std::make_unique<StacksAudioProcessor>();
+            p->prepareToPlay (48000.0, 512);
+            return p;
+        };
+        juce::AudioBuffer<float> buffer (2, 512);
+        // `blocks` of audio with a note every quarter second; the pauses give the maker's thread the time it has in real life
+        auto run = [&] (StacksAudioProcessor& p, int blocks)
+        {
+            for (int b = 0; b < blocks; ++b)
+            {
+                juce::MidiBuffer midi;
+                if (b % 24 == 0)  midi.addEvent (juce::MidiMessage::noteOn (1, 48 + (b / 24) % 12, 0.8f), 0);
+                if (b % 24 == 20) midi.addEvent (juce::MidiMessage::noteOff (1, 48 + (b / 24) % 12), 0);
+                buffer.clear();
+                p.processBlock (buffer, midi);
+                if (b % 4 == 0) juce::Thread::sleep (1);
+            }
+        };
+        // the wave oscillator A's display would draw: 256 points of the table at morph 0.5, as Life has it now
+        auto wave = [&] (const StacksAudioProcessor& p)
+        {
+            const auto view = p.lifeShown (0);
+            std::vector<float> w;
+            for (int i = 0; i < 256; ++i) w.push_back (view.read (p.builtInWavetables().ref (sawIndex), 0.0f, 0.5f, (float) i / 256.0f));
+            return w;
+        };
+        auto apart = [] (const std::vector<float>& x, const std::vector<float>& y) { float d = 0.0f; for (size_t i = 0; i < x.size() && i < y.size(); ++i) d = juce::jmax (d, std::abs (x[i] - y[i])); return d; };
+
+        auto a = make();
+        setParam (*a, "oscA_wave", (float) sawIndex);
+        setParam (*a, "life", 5.0f);
+        run (*a, 300);
+        const auto early = wave (*a);
+        const float startedAt = a->lifeShapePosition (0);
+        run (*a, 2200);   // about 25 seconds of playing
+        const auto shown = a->lifeShown (0);
+        check (a->lifeShapeAmount() > 0.99f, "Life 5 reshapes the tables all the way");
+        check (shown.idea[0] >= LifeShapes::kFixed && shown.idea[1] >= LifeShapes::kFixed && shown.made[0] != nullptr && shown.made[1] != nullptr,
+               "after 25 seconds of playing, oscillator A sits between two shapes made while it played (ideas " + juce::String ((juce::int64) shown.idea[0]) + " and " + juce::String ((juce::int64) shown.idea[1]) + ")");
+        check (std::abs (a->lifeShapePosition (0) - startedAt) > 2.0f && apart (wave (*a), early) > 0.05f, "and the wave is not the one it was (" + juce::String (a->lifeShapePosition (0) - startedAt, 1) + " shapes on)");
+
+        const auto justBefore = wave (*a);
+        a->setLifeFrozen (true);
+        run (*a, 6);
+        const auto frozen = wave (*a);
+        const float frozenAt = a->lifeShapePosition (0);
+        const float morphHeld = a->liveValue ((int) P::oscA_morph);
+        check (a->lifeFrozen(), "Freeze is on");
+        check (apart (frozen, justBefore) < 0.03f, "freezing does not jump: the held wave is the one that was sounding (apart by " + juce::String (apart (frozen, justBefore), 4) + ")");
+        run (*a, 1500);   // sixteen more seconds of playing
+        check (a->lifeShapePosition (0) == frozenAt && apart (wave (*a), frozen) < 1.0e-6f, "sixteen seconds of playing later the wave has not moved at all");
+        check (std::abs (a->liveValue ((int) P::oscA_morph) - morphHeld) < 1.0e-4f, "A's Morph stays where it was caught");
+
+        juce::MemoryBlock saved;
+        a->getStateInformation (saved);
+        auto b = make();
+        b->setStateInformation (saved.getData(), (int) saved.getSize());
+        const auto loadedAt = juce::Time::getMillisecondCounterHiRes();
+        double arrivedMs = -1.0;
+        for (int i = 0; i < 400 && arrivedMs < 0.0; ++i)
+        {
+            run (*b, 1);
+            if (apart (wave (*b), frozen) < 1.0e-5f) arrivedMs = juce::Time::getMillisecondCounterHiRes() - loadedAt;
+        }
+        check (arrivedMs >= 0.0 && arrivedMs < 100.0, "a saved project has its frozen wave sounding " + juce::String (arrivedMs, 0) + " ms after it loads");
+        run (*b, 300);
+        check (b->lifeFrozen(), "a saved project comes back frozen");
+        check (apart (wave (*b), frozen) < 1.0e-5f, "with the same wave, in another copy (apart by " + juce::String (apart (wave (*b), frozen), 7) + ")");
+        setParam (*b, "life", 0.0f);
+        run (*b, 60);
+        check (b->lifeShapeAmount() == 0.0f, "Life off: the table exactly");
+        setParam (*b, "life", 5.0f);
+        run (*b, 300);
+        check (apart (wave (*b), frozen) < 1.0e-5f, "Life back on: the frozen wave again");
+
+        const auto patch = a->currentPatch();
+        const auto json = patch.toJson();
+        check (json.contains ("\"lifeHold\""), "a saved patch carries the hold");
+        auto c = make();
+        if (auto loaded = Patch::fromJson (json)) c->applyPatch (*loaded);
+        run (*c, 300);
+        check (c->lifeFrozen() && apart (wave (*c), frozen) < 1.0e-5f, "and loads with the same wave (apart by " + juce::String (apart (wave (*c), frozen), 7) + ")");
+        Patch other;
+        other.set (P::life, 5.0f);
+        other.set (P::oscA_wave, (float) sawIndex);
+        c->applyPatch (other);
+        run (*c, 400);
+        check (! c->lifeFrozen() && std::abs (c->lifeShapePosition (0) - frozenAt) > 0.05f, "a sound without a hold lets the tables move again");
+
+        a->setLifeFrozen (false);
+        run (*a, 1);
+        const auto released = wave (*a);
+        check (! a->lifeFrozen() && apart (released, frozen) < 0.02f, "let go, the wave carries on from where it was held (one block later, apart by " + juce::String (apart (released, frozen), 4) + ")");
+        run (*a, 1500);
+        check (std::abs (a->lifeShapePosition (0) - frozenAt) > 1.0f && apart (wave (*a), frozen) > 0.05f, "and moves on to new shapes");
+        std::printf ("%s\n", failures == 0 ? "FREEZE CHECK PASSED" : "FREEZE CHECK FAILED");
+        return failures == 0 ? 0 : 1;
+    }
 }
 
 int main (int argc, char** argv)
 {
-    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check"))
+    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check"))
     {
         std::printf ("usage: StacksUiKit <output directory> [scale] [preset.json]   (screens labeled with skin file names)\n"
                      "       StacksUiKit --export-skin <output directory> [scale]\n"
                      "       StacksUiKit --plain <output directory> [scale]  (screens without the file-name labels)\n"
                      "       StacksUiKit --tree-shot <output directory> [--fake] [--annotate]   (screens with a grown family tree)\n"
                      "       StacksUiKit --smoke                              (first-launch test: grow five pads, play, save)\n"
-                     "       StacksUiKit --taste-check                        (a rating is part of the profile at once; needs CFFIXED_USER_HOME set to an empty folder)\n");
+                     "       StacksUiKit --taste-check                        (a rating is part of the profile at once; needs CFFIXED_USER_HOME set to an empty folder)\n"
+                     "       StacksUiKit --freeze-check                       (Life makes new shapes, Freeze holds and restores them; needs CFFIXED_USER_HOME too)\n");
         return 2;
     }
     juce::ScopedJuceInitialiser_GUI init;
@@ -397,6 +516,8 @@ int main (int argc, char** argv)
         return smokeTest();
     if (juce::String (argv[1]) == "--taste-check")
         return tasteCheck();
+    if (juce::String (argv[1]) == "--freeze-check")
+        return freezeCheck();
     if (juce::String (argv[1]) == "--tree-shot" && argc > 2)
     {
         // Two batches (a kind, then a mix of two of its sounds), then every screen rendered with the tree in place.

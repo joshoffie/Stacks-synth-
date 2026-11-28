@@ -101,6 +101,7 @@ StacksAudioProcessor::StacksAudioProcessor()
     rebuildLfoTables();
     reloadUserWaves();
     reloadCustomWaves();
+    reloadLifeHold();
 
     refreshModels();
     loadEngineFromSettings();
@@ -143,6 +144,7 @@ void StacksAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
 
     arp.prepare (sampleRate);
     life.prepare (sampleRate);
+    lifeShapes.start();
     distortion.prepare (sampleRate, samplesPerBlock);
     eq.prepare (sampleRate, samplesPerBlock);
     compressor.prepare (sampleRate, samplesPerBlock);
@@ -215,16 +217,51 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     // Life: slow wandering plus a nudge per note, on top of the preset's values; Off changes nothing.
     for (const auto meta : midi)
         if (meta.getMessage().isNoteOn()) life.noteOn();
-    life.apply (params, params.geti (P::life), numSamples);
-    // The tables' own shapes: how far toward their variants, and where on the ring (also shown by the wave displays).
-    voiceContext.lifeShapeAmt = Life::shapeAmount (params.geti (P::life));
+    // Freeze: a hold from the message thread (the button, a loaded patch) arrives here.
+    if (lifeHoldSerial.load (std::memory_order_acquire) != lifeHoldSeen)
+    {
+        const juce::SpinLock::ScopedTryLockType lock (lifeHoldLock);
+        if (lock.isLocked())
+        {
+            lifeHold = lifeHoldPending;
+            lifeHoldSeen = lifeHoldSerial.load (std::memory_order_relaxed);
+            if (lifeHold.on) life.holdTableOffsets (lifeHold.offset);
+        }
+    }
+    const int lifeLevel = params.geti (P::life);
+    const bool tablesHeld = lifeHold.on && lifeLevel > 0;
+    life.apply (params, lifeLevel, numSamples, tablesHeld);
+    // The tables' own shapes: how far toward the shapes on each oscillator's ring, and where on it
+    // (also shown by the wave displays). New shapes arrive on the ring while it plays.
+    voiceContext.lifeShapeAmt = Life::shapeAmount (lifeLevel);
+    voiceContext.lifeHeld = tablesHeld;
     lifeShapeAmtShown.store (voiceContext.lifeShapeAmt, std::memory_order_relaxed);
     for (int o = 0; o < kNumOscs; ++o)
     {
-        voiceContext.lifeShapePos[o] = life.shapePosition (o);
-        lifeShapePosShown[(size_t) o].store (voiceContext.lifeShapePos[o], std::memory_order_relaxed);
+        const TableRef* table = nullptr;
+        // An oscillator nobody can hear gets no ring (B still counts while it drives the FM): no shapes made, no memory held.
+        const bool heard = o == 0 ? true
+                         : o == 1 ? params.get (P::oscB_level) > 0.0001f || params.get (P::fm_amount) > 0.0001f
+                                  : params.get (P::oscC_level) > 0.0001f;
+        if (lifeLevel > 0 && heard)
+        {
+            const int wave = juce::jlimit (0, (int) kCustomWave, params.geti (oscWaveParam (o)));
+            if (wave < WavetableBank::kNumBuiltIn)
+                table = &bank->ref (wave);
+            else if (auto* user = userWaves.active (wave >= kCustomWave ? UserWavetables::customSlot (o) : wave - WavetableBank::kNumBuiltIn))
+                table = &user->ref;
+        }
+        const uint32_t held[2] = { lifeHold.lo[o], lifeHold.hi[o] };
+        const float pos = lifeShapes.tick (o, table, life.shapePosition (o), tablesHeld ? held : nullptr, lifeHold.t[o], voiceContext.lifeRing[o]);
+        if (tablesHeld) life.setShapePosition (o, pos);   // let go, the drift carries on from here
+        voiceContext.lifeShapePos[o] = pos;
+        lifeShapePosShown[(size_t) o].store (pos, std::memory_order_relaxed);
     }
-    lastBlockMs.store (juce::Time::getMillisecondCounter(), std::memory_order_relaxed);
+    for (int k = 0; k < Life::kTableTargets; ++k)
+        lifeTableOffsetShown[(size_t) k].store (life.tableOffset (k), std::memory_order_relaxed);
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    lifeShapes.heartbeat (nowMs);
+    lastBlockMs.store (nowMs, std::memory_order_relaxed);
 
     std::optional<double> ppq;
     bool hostPlaying = false;
@@ -667,6 +704,7 @@ void StacksAudioProcessor::setStateInformation (const void* data, int sizeInByte
             reloadCustomWaves();
             reloadSample();      // replaceState fires no change for values that happen to match, so load these directly
             reloadSequence();
+            reloadLifeHold();
         }
 
         auto lab = root.getChildWithName ("Lab");
@@ -688,6 +726,7 @@ void StacksAudioProcessor::setStateInformation (const void* data, int sizeInByte
         reloadCustomWaves();
         reloadSample();
         reloadSequence();
+        reloadLifeHold();
     }
 
     labBroadcaster.sendChangeMessage();
@@ -702,18 +741,19 @@ void StacksAudioProcessor::attachStateListeners()
     apvts.state.getOrCreateChildWithName (Patch::customWavesTreeType(), nullptr);
     apvts.state.getOrCreateChildWithName (Patch::sampleTreeType(), nullptr);
     apvts.state.getOrCreateChildWithName (Patch::sequenceTreeType(), nullptr);
+    apvts.state.getOrCreateChildWithName (Patch::lifeHoldTreeType(), nullptr);
     apvts.state.addListener (this);
 }
 
 void StacksAudioProcessor::parameterChanged (const juce::String&, float)     { triggerAsyncUpdate(); }
 void StacksAudioProcessor::valueTreePropertyChanged (juce::ValueTree& tree, const juce::Identifier&)
 {
-    if (tree.hasType (Patch::lfoShapesTreeType()) || tree.hasType (Patch::userWavesTreeType()) || tree.hasType (Patch::customWavesTreeType()) || tree.hasType (Patch::sampleTreeType()) || tree.hasType (Patch::sequenceTreeType()))
+    if (tree.hasType (Patch::lfoShapesTreeType()) || tree.hasType (Patch::userWavesTreeType()) || tree.hasType (Patch::customWavesTreeType()) || tree.hasType (Patch::sampleTreeType()) || tree.hasType (Patch::sequenceTreeType()) || tree.hasType (Patch::lifeHoldTreeType()))
         triggerAsyncUpdate();
 }
 void StacksAudioProcessor::valueTreeChildAdded (juce::ValueTree&, juce::ValueTree& child)
 {
-    if (child.hasType (Patch::lfoShapesTreeType()) || child.hasType (Patch::userWavesTreeType()) || child.hasType (Patch::customWavesTreeType()) || child.hasType (Patch::sampleTreeType()) || child.hasType (Patch::sequenceTreeType()))
+    if (child.hasType (Patch::lfoShapesTreeType()) || child.hasType (Patch::userWavesTreeType()) || child.hasType (Patch::customWavesTreeType()) || child.hasType (Patch::sampleTreeType()) || child.hasType (Patch::sequenceTreeType()) || child.hasType (Patch::lifeHoldTreeType()))
         triggerAsyncUpdate();
 }
 void StacksAudioProcessor::handleAsyncUpdate()
@@ -723,6 +763,7 @@ void StacksAudioProcessor::handleAsyncUpdate()
     reloadCustomWaves();
     reloadSample();
     reloadSequence();
+    reloadLifeHold();
 }
 
 void StacksAudioProcessor::rebuildLfoTables()
@@ -876,6 +917,7 @@ void StacksAudioProcessor::applyPatch (const Patch& patchIn)
     Patch p = patchIn;
     ensureMacroRoutings (p);   // every sound answers the big knobs
     p.applyTo (apvts);
+    reloadLifeHold();          // a sound's frozen tables (or none) take hold with it, not a moment later
     patchName = p.name;
     patchCategory = p.category;
     patchOrigin = p.origin;
@@ -1144,6 +1186,85 @@ void StacksAudioProcessor::reloadSequence()
         if (parsed.isArray() && i < parsed.size()) v = juce::jlimit (-1.0f, 1.0f, (float) (double) parsed[i]);
         seqStepValue[i].store (v, std::memory_order_relaxed);
     }
+}
+
+// Freeze. The hold is written on the message thread from what the audio thread
+// last showed (the two ideas each oscillator sits between, how far between,
+// where Life has the tables' own knobs), kept in the state tree like the
+// sequence, and handed to the audio thread from there: so the button, a loaded
+// project and a loaded patch all arrive the same way.
+bool StacksAudioProcessor::lifeFrozen() const
+{
+    return apvts.state.getChildWithName (Patch::lifeHoldTreeType()).getProperty (Patch::lifeHoldProperty()).toString().isNotEmpty();
+}
+
+void StacksAudioProcessor::setLifeFrozen (bool frozen)
+{
+    auto tree = apvts.state.getOrCreateChildWithName (Patch::lifeHoldTreeType(), nullptr);
+    if (! frozen)
+        tree.removeProperty (Patch::lifeHoldProperty(), nullptr);
+    else
+    {
+        juce::Array<juce::var> shapes, knobs;
+        for (int o = 0; o < kNumOscs; ++o)
+        {
+            float pos = lifeShapePosShown[(size_t) o].load (std::memory_order_relaxed);
+            pos -= (float) LifeShapes::kRing * std::floor (pos / (float) LifeShapes::kRing);
+            const int slot = juce::jmin (LifeShapes::kRing - 1, (int) pos);
+            juce::Array<juce::var> one;
+            one.add ((juce::int64) lifeShapes.ideaShown (o, slot));
+            one.add ((juce::int64) lifeShapes.ideaShown (o, slot + 1));
+            one.add ((double) (pos - (float) slot));
+            shapes.add (juce::var (one));
+        }
+        for (int k = 0; k < Life::kTableTargets; ++k)
+            knobs.add ((double) lifeTableOffsetShown[(size_t) k].load (std::memory_order_relaxed));
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("shapes", juce::var (shapes));
+        obj->setProperty ("knobs", juce::var (knobs));
+        tree.setProperty (Patch::lifeHoldProperty(), juce::JSON::toString (juce::var (obj), true), nullptr);
+    }
+    reloadLifeHold();
+}
+
+StacksAudioProcessor::LifeHold StacksAudioProcessor::parseLifeHold (const juce::String& json)
+{
+    LifeHold h;
+    const auto parsed = json.isNotEmpty() ? juce::JSON::parse (json) : juce::var();
+    const auto shapes = parsed["shapes"];
+    if (! shapes.isArray())
+        return h;
+    h.on = true;
+    for (int o = 0; o < kNumOscs; ++o)
+    {
+        h.lo[o] = 0; h.hi[o] = 1; h.t[o] = 0.0f;
+        if (o < shapes.size() && shapes[o].isArray() && shapes[o].size() >= 3)
+        {
+            h.lo[o] = (uint32_t) (juce::int64) shapes[o][0];
+            h.hi[o] = (uint32_t) (juce::int64) shapes[o][1];
+            h.t[o] = juce::jlimit (0.0f, 1.0f, (float) (double) shapes[o][2]);
+        }
+        if (h.lo[o] == LifeShapes::kNone) h.lo[o] = 0;
+        if (h.hi[o] == LifeShapes::kNone) h.hi[o] = 1;
+    }
+    const auto knobs = parsed["knobs"];
+    for (int k = 0; k < Life::kTableTargets; ++k)
+        if (knobs.isArray() && k < knobs.size())
+            h.offset[k] = juce::jlimit (-1.0f, 1.0f, (float) (double) knobs[k]);
+    return h;
+}
+
+void StacksAudioProcessor::reloadLifeHold()
+{
+    const auto json = apvts.state.getChildWithName (Patch::lifeHoldTreeType()).getProperty (Patch::lifeHoldProperty()).toString();
+    if (json == lifeHoldJson)
+        return;
+    lifeHoldJson = json;
+    const auto hold = parseLifeHold (json);
+    const juce::SpinLock::ScopedLockType lock (lifeHoldLock);
+    lifeHoldPending = hold;
+    lifeHoldSerial.fetch_add (1, std::memory_order_release);
+    lifeShapes.wake();   // a loaded hold wants its shapes sounding at once
 }
 
 juce::File StacksAudioProcessor::samplesDirectory()

@@ -153,6 +153,7 @@ set(STACKS_SOURCES
     Source/Skin.cpp
     Source/TourOverlay.cpp
     Source/Life.cpp
+    Source/LifeShapes.cpp
     Source/TreeCanvas.cpp
     Source/Displays.cpp
     Source/SettingsPanel.cpp
@@ -217,6 +218,7 @@ target_sources(StacksTests PRIVATE
     Source/SynthVoice.cpp
     Source/Parameters.cpp
     Source/Life.cpp
+    Source/LifeShapes.cpp
     Source/Wavetable.cpp
     Source/Patch.cpp
     Source/PatchGenerator.cpp

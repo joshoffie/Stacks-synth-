@@ -6,8 +6,10 @@
 #include <cstdlib>
 #include <algorithm>
 #include <cmath>
+#include <set>
 
 #include "SynthVoice.h"
+#include "LifeShapes.h"
 #include "Patch.h"
 #include "Effects.h"
 
@@ -105,6 +107,19 @@ namespace
 
         // Life's hold on the tables for the renders that follow: the amount, and how fast the position moves (ring units a second).
         void setLife (float amount, float unitsPerSecond) { lifeAmt = amount; lifeSpeed = unitsPerSecond; }
+        // The same with new shapes arriving on each oscillator's ring as it plays (LifeShapes, its maker run
+        // between blocks so a render is repeatable), and with the tables frozen where they are.
+        void setLiving (bool on)
+        {
+            living = on;
+            if (! on)
+            {
+                for (int o = 0; o < kNumOscs; ++o) { shapes.tick (o, nullptr, 0.0f, nullptr, 0.0f, ctx.lifeRing[o]); ctx.lifeRing[o] = {}; }
+                shapes.serve();
+            }
+        }
+        void setLifeHeld (bool held) { ctx.lifeHeld = held; }
+        int newShapesHeard() const { return (int) heardIdeas.size(); }
 
         // Any sequence of note-ons and note-offs, (sample, note) pairs, rendered for `totalSeconds`.
         juce::AudioBuffer<float> renderEvents (const std::vector<std::pair<int, int>>& ons, const std::vector<std::pair<int, int>>& offs, double totalSeconds)
@@ -135,6 +150,21 @@ namespace
             ctx.bpm = 120.0;
             ctx.lifeShapeAmt = lifeAmt;
             for (int o = 0; o < kNumOscs; ++o) ctx.lifeShapePos[o] += lifeSpeed * (float) n / (float) sampleRate;
+            if (living && lifeAmt > 0.0f)
+            {
+                for (int o = 0; o < kNumOscs; ++o)
+                {
+                    const int wave = juce::jlimit (0, (int) kCustomWave, patch.values[(size_t) oscWaveParam (o)] > 0.0f ? (int) patch.values[(size_t) oscWaveParam (o)] : 0);
+                    const TableRef* table = nullptr;
+                    if (wave < WavetableBank::kNumBuiltIn) table = &bank->ref (wave);
+                    else if (auto* t = user.active (wave >= kCustomWave ? UserWavetables::customSlot (o) : wave - WavetableBank::kNumBuiltIn)) table = &t->ref;
+                    shapes.tick (o, table, ctx.lifeShapePos[o], nullptr, 0.0f, ctx.lifeRing[o]);
+                }
+                for (int i = (int) std::floor (ctx.lifeShapePos[0]); i <= (int) std::floor (ctx.lifeShapePos[0] + LifeShapes::kSpread) + 1; ++i)
+                    if (shapes.ideaShown (0, i) >= LifeShapes::kFixed) heardIdeas.insert (shapes.ideaShown (0, i));
+                shapes.heartbeat (juce::Time::getMillisecondCounter());
+                shapes.serve();
+            }
             for (int k = 0; k < kNumLfos; ++k)
             {
                 const float beats = lfoSyncBeats (params.geti (lfoSyncParam (k)));
@@ -227,6 +257,9 @@ namespace
         Patch patch;
         float lfoPhase[kNumLfos] {}, lfoHeld[kNumLfos] {};
         float lifeAmt = 0.0f, lifeSpeed = 0.0f;
+        bool living = false;
+        LifeShapes shapes;
+        std::set<uint32_t> heardIdeas;
         juce::Random rng { 1234 };
         DistortionFx distortion; EqFx eq; CompressorFx compressor; ChorusFx chorus; DelayFx delay; ReverbFx reverb; HyperFx hyper; TapeFx tape;
     };
@@ -450,7 +483,7 @@ float stealJumpRatio()
     return peak > 0.0f ? jump / peak : 0.0f;
 }
 
-float lifeJumpRatio (const char* table, float& levelDb, float& centroidSwing)
+float lifeJumpRatio (const char* table, float& levelDb, float& centroidSwing, int* newShapes, float unitsPerSecond)
 {
     const double sr = 48000.0;
     OfflineSynth synth (sr, 256);
@@ -467,9 +500,12 @@ float lifeJumpRatio (const char* table, float& levelDb, float& centroidSwing)
     synth.setLife (0.0f, 0.0f);
     synth.load (p);
     const auto plain = synth.render (48, 0.8f, 6.0, 6.0, false);
-    synth.setLife (1.0f, 0.35f);   // level 5 under fast playing
+    synth.setLife (1.0f, unitsPerSecond);   // level 5 under fast playing
+    synth.setLiving (newShapes != nullptr);  // with new shapes arriving on the ring while the note is held
     synth.load (p);
     const auto living = synth.render (48, 0.8f, 6.0, 6.0, false);
+    if (newShapes != nullptr) *newShapes = synth.newShapesHeard();
+    synth.setLiving (false);
     synth.setLife (0.0f, 0.0f);
 
     const int from = (int) (0.5 * sr), n = (int) (5.0 * sr);
@@ -510,6 +546,51 @@ float lifeJumpRatio (const char* table, float& levelDb, float& centroidSwing)
         plainJump = juce::jmax (plainJump, std::abs (plain.getSample (0, i) - plain.getSample (0, i - 1)));
     }
     return peak > 0.0f ? juce::jmax (0.0f, jump - plainJump) / peak : 0.0f;
+}
+
+// Two notes one after the other, Life at full strength with the tables standing
+// still: how much the harmonics of the second differ from the first, in dB.
+// Free, every note sits somewhere of its own on the ring; frozen, they are one shape.
+float lifeNoteDifferenceDb (bool frozen)
+{
+    const double sr = 48000.0;
+    OfflineSynth synth (sr, 256);
+    Patch p;
+    p.set (P::oscA_wave, (float) juce::jmax (0, waveNames().indexOf ("Saw"))); p.set (P::oscA_morph, 0.6f); p.set (P::oscA_level, 0.8f);
+    p.set (P::oscB_level, 0.0f); p.set (P::sub_level, 0.0f); p.set (P::noise_level, 0.0f); p.set (P::fm_amount, 0.0f);
+    p.set (P::filter_type, 0.0f); p.set (P::filter_cutoff, 20000.0f); p.set (P::filter_res, 0.0f); p.set (P::filter_env, 0.0f); p.set (P::filter_keytrack, 0.0f);
+    p.set (P::aenv_attack, 0.005f); p.set (P::aenv_decay, 1.0f); p.set (P::aenv_sustain, 1.0f); p.set (P::aenv_release, 0.02f);
+    p.set (P::unison_voices, 1.0f); p.set (P::char_drift, 0.0f); p.set (P::char_sat, 0.0f); p.set (P::char_env_var, 0.0f);
+    p.set (P::reverb_mix, 0.0f); p.set (P::chorus_mix, 0.0f); p.set (P::delay_mix, 0.0f); p.set (P::master_gain, 0.0f);
+    for (int i = 0; i < kNumModSlots; ++i) p.set (modSourceParam (i), 0.0f);
+    synth.setLife (1.0f, 0.0f);
+    synth.setLifeHeld (frozen);
+    synth.load (p);
+    float worst = 0.0f;
+    constexpr int order = 13, size = 1 << order;
+    juce::dsp::FFT fft (order);
+    juce::dsp::WindowingFunction<float> hann ((size_t) size, juce::dsp::WindowingFunction<float>::hann);
+    const double f0 = 440.0 * std::exp2 ((48 - 69) / 12.0);
+    std::vector<float> first;
+    for (int note = 0; note < 6; ++note)   // six notes: each rolls its own place on the ring
+    {
+        const auto audio = synth.renderEvents ({ { 0, 48 } }, { { (int) (0.8 * sr), 48 } }, 1.2);
+        std::vector<float> buf ((size_t) size * 2, 0.0f);
+        for (int i = 0; i < size; ++i) buf[(size_t) i] = audio.getSample (0, (int) (0.3 * sr) + i);
+        hann.multiplyWithWindowingTable (buf.data(), (size_t) size);
+        fft.performFrequencyOnlyForwardTransform (buf.data());
+        std::vector<float> harmonics;
+        for (int k = 1; k <= 16; ++k)
+        {
+            const int bin = (int) std::lround (k * f0 * size / sr);
+            float m = 0.0f;
+            for (int b = bin - 2; b <= bin + 2; ++b) m = juce::jmax (m, buf[(size_t) b]);
+            harmonics.push_back (db (m));
+        }
+        if (first.empty()) first = harmonics;
+        else for (size_t k = 0; k < harmonics.size(); ++k) worst = juce::jmax (worst, std::abs (harmonics[k] - first[k]));
+    }
+    return worst;
 }
 
 float warpAliasDb (int warp, float amount, const char* table)

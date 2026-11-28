@@ -115,6 +115,7 @@ HomeView::HomeView (StacksAudioProcessor& p) : processor (p), lifeSwitch (p.apvt
     };
     addChildComponent (backButton);
     addChildComponent (lifeSwitch);
+    lifeSwitch.enableFreeze ([this] { return processor.lifeFrozen(); }, [this] (bool on) { processor.setLifeFrozen (on); });
     addChildComponent (tree);
     mixLabel.setFont (StacksLookAndFeel::font (12.5f));
     mixLabel.setColour (juce::Label::textColourId, colours::text);
@@ -504,7 +505,7 @@ void HomeView::resized()
         closeButton.setBounds (bottom.removeFromRight (70));
         bottom.removeFromRight (16);
         growButton.setBounds (bottom.removeFromRight (190));
-        lifeSwitch.setBounds (bottom.removeFromLeft (juce::jmin (290, bottom.getWidth() - 10)).reduced (0, 7));
+        lifeSwitch.setBounds (bottom.removeFromLeft (juce::jmin (298 + LifeSwitch::kFreezeWidth, bottom.getWidth() - 10)).reduced (0, 7));
     }
     tree.setBounds (stackArea().toNearestInt());
 }

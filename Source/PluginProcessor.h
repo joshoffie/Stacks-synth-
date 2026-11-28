@@ -15,6 +15,7 @@
 #include "Sampler.h"
 #include "ai/ModelManager.h"
 #include "Life.h"
+#include "LifeShapes.h"
 #include "ai/LlamaBackend.h"
 
 namespace stacks
@@ -210,6 +211,13 @@ public:
     // Life's hold on the tables' shapes right now, for the wave displays (0 when Life is Off or the audio is stopped).
     float lifeShapeAmount() const           { return audioRunning() ? lifeShapeAmtShown.load (std::memory_order_relaxed) : 0.0f; }
     float lifeShapePosition (int osc) const { return lifeShapePosShown[(size_t) juce::jlimit (0, kNumOscs - 1, osc)].load (std::memory_order_relaxed); }
+    LifeShapes::Shown lifeShown (int osc) const   { return lifeShapes.shown (osc, lifeShapePosition (osc), lifeShapeAmount()); }   // the shape an oscillator's voices read now, for its display
+    // Freeze: holds the tables' shapes exactly where Life has them now (the two
+    // shapes each oscillator sits between, how far between, and where the
+    // Morphs and A's warp have drifted to), while the rest of Life goes on.
+    // Kept in the state tree, so it is saved with the project and the patch.
+    bool lifeFrozen() const;
+    void setLifeFrozen (bool);
     int synthRowsMask() const;              // which Synth sections are on show (bit per row); 0 = all
     void setSynthRowsMask (int mask);
 
@@ -358,6 +366,17 @@ private:
     std::array<std::atomic<float>, kNumParams> liveValues {};
     std::atomic<float> lifeShapeAmtShown { 0.0f };
     std::array<std::atomic<float>, kNumOscs> lifeShapePosShown {};
+    std::array<std::atomic<float>, Life::kTableTargets> lifeTableOffsetShown {};
+    LifeShapes lifeShapes;                                // makes new shapes for the tables while they play
+    struct LifeHold { bool on = false; uint32_t lo[kNumOscs] {}, hi[kNumOscs] {}; float t[kNumOscs] {}; float offset[Life::kTableTargets] {}; };
+    static LifeHold parseLifeHold (const juce::String& json);
+    void reloadLifeHold();                                // the state tree's hold, handed to the audio thread
+    LifeHold lifeHold;                                    // the audio thread's
+    LifeHold lifeHoldPending;                             // the message thread's latest, under the lock
+    juce::SpinLock lifeHoldLock;
+    std::atomic<int> lifeHoldSerial { 0 };
+    int lifeHoldSeen = 0;
+    juce::String lifeHoldJson;                            // what lifeHoldPending was read from
     std::atomic<juce::uint32> lastBlockMs { 0 };   // when audio last ran, so the UI knows the live values are fresh
     VoiceContext voiceContext;
     LfoTableBank lfoTables;

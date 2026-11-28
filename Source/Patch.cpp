@@ -70,6 +70,8 @@ juce::var Patch::toVar() const
         obj->setProperty ("sample", sampleFile);
     if (seqSteps.isNotEmpty())
         obj->setProperty ("seq", juce::JSON::parse (seqSteps));
+    if (lifeHold.isNotEmpty())
+        obj->setProperty ("lifeHold", juce::JSON::parse (lifeHold));
 
     bool anyShape = false;
     for (const auto& sh : lfoShapes) anyShape = anyShape || sh.isNotEmpty();
@@ -172,6 +174,7 @@ std::optional<Patch> Patch::fromVar (const juce::var& v, const Patch* base)
             p.waves[(size_t) osc] = *w;
     p.sampleFile = obj->getProperty ("sample").toString();
     if (obj->getProperty ("seq").isArray()) p.seqSteps = juce::JSON::toString (obj->getProperty ("seq"), true);
+    if (obj->getProperty ("lifeHold").getDynamicObject() != nullptr) p.lifeHold = juce::JSON::toString (obj->getProperty ("lifeHold"), true);
 
     auto* params = obj->getProperty ("params").getDynamicObject();
     if (params == nullptr)
@@ -285,6 +288,18 @@ const juce::Identifier& Patch::sequenceStepsProperty()
     return prop;
 }
 
+const juce::Identifier& Patch::lifeHoldTreeType()
+{
+    static const juce::Identifier type ("LifeHold");
+    return type;
+}
+
+const juce::Identifier& Patch::lifeHoldProperty()
+{
+    static const juce::Identifier prop ("shapes");
+    return prop;
+}
+
 Patch Patch::capture (const juce::AudioProcessorValueTreeState& apvts)
 {
     Patch p;
@@ -314,6 +329,9 @@ Patch Patch::capture (const juce::AudioProcessorValueTreeState& apvts)
     auto seq = apvts.state.getChildWithName (sequenceTreeType());
     if (seq.isValid())
         p.seqSteps = seq.getProperty (sequenceStepsProperty()).toString();
+    auto hold = apvts.state.getChildWithName (lifeHoldTreeType());
+    if (hold.isValid())
+        p.lifeHold = hold.getProperty (lifeHoldProperty()).toString();
     return p;
 }
 
@@ -354,6 +372,10 @@ void Patch::applyTo (juce::AudioProcessorValueTreeState& apvts) const
     auto seq = apvts.state.getOrCreateChildWithName (sequenceTreeType(), nullptr);
     if (seqSteps.isNotEmpty()) seq.setProperty (sequenceStepsProperty(), seqSteps, nullptr);
     else                       seq.removeProperty (sequenceStepsProperty(), nullptr);
+    // Frozen tables travel with the patch too; a patch without them lets the tables move.
+    auto hold = apvts.state.getOrCreateChildWithName (lifeHoldTreeType(), nullptr);
+    if (lifeHold.isNotEmpty()) hold.setProperty (lifeHoldProperty(), lifeHold, nullptr);
+    else                       hold.removeProperty (lifeHoldProperty(), nullptr);
 }
 
 //==============================================================================

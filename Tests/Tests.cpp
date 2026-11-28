@@ -14,6 +14,7 @@
 #include "Patch.h"
 #include "PatchGenerator.h"
 #include "Life.h"
+#include "LifeShapes.h"
 #include "QuickTweak.h"
 #include "ai/LlmPatchGenerator.h"
 #include "ai/LlamaBackend.h"
@@ -1844,6 +1845,299 @@ static void testLife()
         CHECK (distance ([&] (float ph) { return designed->read (0, 0.0f, ph); }, [&] (float ph) { return designed->readLife (0.0f, 0.0f, ph, 0.4f, 1.0f); }) > 0.05f);
 }
 
+// Life makes up new shapes while the sound plays, and Freeze holds them.
+static void testLifeShapes()
+{
+    std::printf ("life shapes\n");
+    juce::SharedResourcePointer<WavetableBank> bank;
+    const auto& saw = bank->ref (waveNames().indexOf ("Saw"));
+    const auto& sine = bank->ref (waveNames().indexOf ("Sine"));
+    const auto& formant = bank->ref (waveNames().indexOf ("Formant"));
+    const size_t span = (size_t) saw.frames * Tables::kLevels * Tables::kStride;
+    auto make = [&] (const TableRef& t, uint32_t idea) { std::vector<float> v ((size_t) t.frames * Tables::kLevels * Tables::kStride); Tables::buildVariant (t.data, t.frames, idea, v.data()); return v; };
+
+    // An idea is a number. The first three are the ones every table is built with; every other number is a
+    // shape of its own, always the same one: as loud as the table, band-limited like it, the note still there.
+    for (uint32_t v = 0; v < LifeShapes::kFixed; ++v)
+        CHECK (std::memcmp (make (saw, v).data(), saw.fixed + (size_t) v * span, span * sizeof (float)) == 0);
+    CHECK (make (saw, 123456u) == make (saw, 123456u));
+    {
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (uint32_t i = 0; i < 20; ++i) make (saw, 1000u + i);
+        std::printf ("  making one new shape of a built-in table takes %.1f ms on the maker's thread (%.0f KB)\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 20.0, (double) (span * sizeof (float)) / 1024.0);
+    }
+    {
+        juce::dsp::FFT fft (11);
+        auto frameRms = [] (const float* cycle) { double sq = 0.0; for (int i = 0; i < Tables::kSize; ++i) sq += (double) cycle[i] * cycle[i]; return std::sqrt (sq / Tables::kSize); };
+        auto harmonic = [&] (const float* cycle, int k) { std::vector<float> buf ((size_t) Tables::kSize * 2, 0.0f); std::copy (cycle, cycle + Tables::kSize, buf.begin()); fft.performFrequencyOnlyForwardTransform (buf.data()); return buf[(size_t) k]; };
+        for (const auto* table : { &saw, &sine, &formant })
+        {
+            std::printf ("  a table's own three, fundamental against the table:");
+            for (uint32_t v = 0; v < LifeShapes::kFixed; ++v)
+                for (int frame : { 0, table->frames - 1 })
+                    std::printf (" %+.1f", 20.0 * std::log10 ((harmonic (table->fixed + ((size_t) v * table->frames + (size_t) frame) * Tables::kLevels * Tables::kStride, 1) + 1.0e-9) / (harmonic (table->data + (size_t) frame * Tables::kLevels * Tables::kStride, 1) + 1.0e-9)));
+            std::printf (" dB\n");
+        }
+        juce::Random r (99);
+        double worstLevel = 0.0, lowestFundamental = 0.0, highestFundamental = 0.0, sumFundamental = 0.0, leastDifferent = 1e9, worstBand = -200.0;
+        int n = 0;
+        for (const auto* table : { &saw, &sine, &formant })
+            for (int trial = 0; trial < 60; ++trial)
+            {
+                const uint32_t idea = (uint32_t) r.nextInt() | 4u;
+                const auto shape = make (*table, idea);
+                const int frame = trial % table->frames;
+                const float* base = table->data + (size_t) frame * Tables::kLevels * Tables::kStride;
+                const float* mine = shape.data() + (size_t) frame * Tables::kLevels * Tables::kStride;
+                worstLevel = std::max (worstLevel, std::abs (20.0 * std::log10 (frameRms (mine) / frameRms (base))));
+                if (harmonic (base, 1) > 0.03 * frameRms (base) * Tables::kSize)   // where the table has a fundamental to speak of (a formant swept high has none)
+                {
+                    const double fundamental = 20.0 * std::log10 ((harmonic (mine, 1) + 1.0e-9) / (harmonic (base, 1) + 1.0e-9));
+                    lowestFundamental = std::min (lowestFundamental, fundamental); highestFundamental = std::max (highestFundamental, fundamental); sumFundamental += fundamental; ++n;
+                }
+                double diff = 0.0; for (int i = 0; i < Tables::kSize; ++i) diff += std::abs (mine[i] - base[i]);
+                leastDifferent = std::min (leastDifferent, diff / Tables::kSize);
+                // level 7 holds eight harmonics, whatever the idea did
+                std::vector<float> buf ((size_t) Tables::kSize * 2, 0.0f);
+                std::copy (mine + 7 * Tables::kStride, mine + 7 * Tables::kStride + Tables::kSize, buf.begin());
+                fft.performFrequencyOnlyForwardTransform (buf.data());
+                float peak = 1.0e-9f, above = 0.0f;
+                for (int k = 1; k <= 8; ++k) peak = std::max (peak, buf[(size_t) k]);
+                for (int k = 9; k < 1024; ++k) above = std::max (above, buf[(size_t) k]);
+                worstBand = std::max (worstBand, 20.0 * std::log10 (above / peak + 1.0e-12));
+            }
+        std::printf ("  180 made-up shapes of Saw, Sine and Formant: level within %.2f dB of the table, the fundamental %+.1f .. %+.1f dB (mean %+.1f over %d), least different %.3f, above the band %.0f dB\n",
+                     worstLevel, lowestFundamental, highestFundamental, sumFundamental / juce::jmax (1, n), n, leastDifferent, worstBand);
+        CHECK (worstLevel < 0.5);
+        CHECK (lowestFundamental > -6.5 && highestFundamental < 6.5);   // the body stays: within 6 dB of where the table has it
+        CHECK (leastDifferent > 0.01);
+        CHECK (worstBand < -60.0);
+        CHECK (make (saw, 5u) != make (saw, 6u));
+    }
+
+    // The ring. The maker runs between blocks here (in the plug-in it is a thread), the position moves the way
+    // Life moves it at level 5 under fast playing, turning back now and then. No slot a voice can be reading
+    // ever changes, every shape heard is a new one, and nothing piles up.
+    auto usedBy = [] (float pos, bool used[LifeShapes::kRing])
+    {
+        for (int i = 0; i < LifeShapes::kRing; ++i) used[i] = false;
+        for (int i = (int) std::floor (pos); i <= (int) std::floor (pos + LifeShapes::kSpread) + 1; ++i) used[((i % LifeShapes::kRing) + LifeShapes::kRing) % LifeShapes::kRing] = true;
+    };
+    const auto now = [] { return juce::Time::getMillisecondCounter(); };
+    {
+        LifeShapes shapes;
+        shapes.seed (7);
+        LifeRing ring, before;
+        juce::Random r (5);
+        float pos = 0.3f, lastPos = pos;
+        bool swappedInUse = false, fixedAfterFirstTurn = false, repeated = false, positionKept = true;
+        int mostAlive = 0;
+        std::vector<uint32_t> heard;
+        uint32_t lastInSlot[LifeShapes::kRing] { 0, 1, 2, 1 };
+        for (int block = 0; block < 12000; ++block)   // 512 samples each: over two minutes, 45 slots of travel
+        {
+            pos += 0.35f * 512.0f / 48000.0f;
+            if (block % 60 == 59) pos -= 0.03f * r.nextFloat();   // a note pushed it back a little
+            const float at = shapes.tick (0, &saw, pos, nullptr, 0.0f, ring);
+            shapes.heartbeat (now());
+            positionKept = positionKept && at == pos;   // free, the ring reads where Life says
+            bool usedNow[LifeShapes::kRing], usedBefore[LifeShapes::kRing];
+            usedBy (pos, usedNow); usedBy (lastPos, usedBefore);
+            for (int i = 0; i < LifeShapes::kRing; ++i)
+            {
+                if (block > 0 && ring.slot[i] != before.slot[i] && (usedNow[i] || usedBefore[i])) swappedInUse = true;
+                const uint32_t idea = shapes.ideaShown (0, i);
+                if (usedNow[i] && idea != lastInSlot[i])
+                {
+                    if (idea >= LifeShapes::kFixed) { if (std::find (heard.begin(), heard.end(), idea) != heard.end()) repeated = true; heard.push_back (idea); }
+                    lastInSlot[i] = idea;
+                }
+                if (usedNow[i] && idea < LifeShapes::kFixed && pos > 0.3f + 5.0f) fixedAfterFirstTurn = true;
+            }
+            before = ring; lastPos = pos;
+            if (block % 3 == 0) shapes.serve();
+            mostAlive = std::max (mostAlive, shapes.shapesAlive());
+        }
+        std::printf ("  two minutes of fast playing at level 5: %.1f slots travelled, %d new shapes heard, at most %d in memory\n", pos - 0.3f, (int) heard.size(), mostAlive);
+        CHECK (ring.table == &saw && positionKept);
+        CHECK (! swappedInUse);                         // never a step
+        CHECK (! repeated);                             // never the same shape twice
+        CHECK (! fixedAfterFirstTurn);                  // past the first turn of the ring it is all new
+        CHECK ((float) heard.size() > pos - 0.3f - 4.0f);   // a new shape for every slot of travel
+        CHECK (mostAlive <= LifeShapes::kRing + 2);
+
+        // Another table: the ring starts again from that table's own three, at once, and lets the old shapes go.
+        shapes.tick (0, &sine, pos, nullptr, 0.0f, ring);
+        CHECK (ring.table == &sine);
+        bool own = true;
+        for (int i = 0; i < LifeShapes::kRing; ++i) own = own && ring.slot[i] >= sine.fixed && ring.slot[i] < sine.fixed + (size_t) LifeShapes::kFixed * span;
+        CHECK (own);
+        shapes.heartbeat (now()); shapes.serve();
+        CHECK (shapes.shapesAlive() <= 1);
+        // Life off: everything is let go.
+        shapes.tick (0, nullptr, pos, nullptr, 0.0f, ring);
+        shapes.serve();
+        CHECK (ring.table == nullptr && shapes.shapesAlive() == 0);
+    }
+
+    // Freeze. A hold is two ideas and how far between them. Held where it plays, nothing moves and nothing
+    // arrives. Loaded into a fresh copy (a saved patch, another day) the ring comes to carry the very same
+    // shapes, on whatever table the oscillator plays.
+    {
+        LifeShapes shapes;
+        shapes.seed (11);
+        LifeRing ring;
+        float pos = 0.2f;
+        for (int block = 0; block < 2500; ++block)
+        {
+            pos += 0.35f * 512.0f / 48000.0f;
+            shapes.tick (0, &saw, pos, nullptr, 0.0f, ring);
+            shapes.heartbeat (now());
+            if (block % 3 == 0) shapes.serve();
+        }
+        const float onRing = pos - (float) LifeShapes::kRing * std::floor (pos / (float) LifeShapes::kRing);
+        const int slot = (int) onRing;
+        const float t = onRing - (float) slot;
+        const uint32_t hold[2] = { shapes.ideaShown (0, slot), shapes.ideaShown (0, slot + 1) };
+        CHECK (hold[0] >= LifeShapes::kFixed && hold[1] >= LifeShapes::kFixed);
+        const auto kept = ring;
+        const float heldAt = shapes.tick (0, &saw, pos, hold, t, ring);
+        CHECK (std::abs (heldAt - ((float) slot + t)) < 1.0e-5f);
+        bool moved = false;
+        for (int block = 0; block < 600; ++block)
+        {
+            shapes.tick (0, &saw, pos + 0.01f * (float) block, hold, t, ring);   // whatever Life says, the hold decides
+            shapes.heartbeat (now()); shapes.serve();
+            for (int i = 0; i < LifeShapes::kRing; ++i) moved = moved || ring.slot[i] != kept.slot[i];
+        }
+        CHECK (! moved);
+        CHECK (std::memcmp (ring.slot[slot], make (saw, hold[0]).data(), span * sizeof (float)) == 0);
+
+        LifeShapes fresh;
+        fresh.seed (12345);
+        LifeRing loaded;
+        const float at = fresh.tick (0, &saw, 2.7f, hold, t, loaded);
+        CHECK (std::abs (at - t) < 1.0e-5f);                    // slots 0 and 1, the same distance between
+        for (int i = 0; i < 4; ++i) { fresh.heartbeat (now()); fresh.serve(); fresh.tick (0, &saw, 2.7f, hold, t, loaded); }
+        CHECK (std::memcmp (loaded.slot[0], ring.slot[slot], span * sizeof (float)) == 0);
+        CHECK (std::memcmp (loaded.slot[1], ring.slot[(slot + 1) % LifeShapes::kRing], span * sizeof (float)) == 0);
+        CHECK (fresh.shapesAlive() == 2);                       // nothing new while it is held
+        // the oscillator is given another table: the same two ideas, of that table
+        for (int i = 0; i < 4; ++i) { fresh.tick (0, &formant, 2.7f, hold, t, loaded); fresh.heartbeat (now()); fresh.serve(); }
+        fresh.tick (0, &formant, 2.7f, hold, t, loaded);
+        CHECK (loaded.table == &formant);
+        CHECK (std::memcmp (loaded.slot[0], make (formant, hold[0]).data(), span * sizeof (float)) == 0);
+        CHECK (std::memcmp (loaded.slot[1], make (formant, hold[1]).data(), span * sizeof (float)) == 0);
+        // a hold on a table's own three needs nothing made
+        const uint32_t own[2] = { 1, 2 };
+        LifeShapes plain;
+        LifeRing r3;
+        const float ownAt = plain.tick (0, &saw, 0.0f, own, 0.25f, r3);
+        CHECK (std::abs (ownAt - 1.25f) < 1.0e-5f && r3.slot[1] == saw.fixed + span && r3.slot[2] == saw.fixed + 2 * span);
+        plain.heartbeat (now());
+        CHECK (! plain.serve());
+        // let go: the ring moves on from there and new shapes arrive again
+        float free = at;
+        std::set<uint32_t> after;
+        for (int block = 0; block < 3000; ++block)
+        {
+            free += 0.35f * 512.0f / 48000.0f;
+            fresh.tick (0, &formant, free, nullptr, 0.0f, loaded);
+            fresh.heartbeat (now());
+            if (block % 3 == 0) fresh.serve();
+            for (int i = 0; i < LifeShapes::kRing; ++i) after.insert (fresh.ideaShown (0, i));
+        }
+        CHECK (after.size() > 8);
+        CHECK (fresh.shapesAlive() <= LifeShapes::kRing + 2);
+    }
+
+    // The maker on its own thread, the way the plug-in runs it: shapes arrive while the audio side ticks.
+    {
+        LifeShapes shapes;
+        shapes.start();
+        LifeRing ring;
+        float pos = 0.0f;
+        std::set<uint32_t> seen;
+        const auto began = now();
+        while (now() - began < 1500)
+        {
+            pos += 0.02f;
+            shapes.tick (0, &saw, pos, nullptr, 0.0f, ring);
+            shapes.tick (1, &formant, pos * 0.7f, nullptr, 0.0f, ring);
+            shapes.heartbeat (now());
+            for (int i = 0; i < LifeShapes::kRing; ++i) if (shapes.ideaShown (0, i) >= LifeShapes::kFixed) seen.insert (shapes.ideaShown (0, i));
+            const auto view = shapes.shown (0, pos, 1.0f);   // what a display would draw, read while the maker works
+            CHECK (std::isfinite (view.read (saw, 0.0f, 0.5f, 0.25f)));
+            juce::Thread::sleep (2);
+        }
+        std::printf ("  the maker on its thread: %d new shapes in a second and a half of very fast travel\n", (int) seen.size());
+        CHECK (seen.size() >= 8);
+    }
+
+    // Life itself while the tables are held: their positions stand still whatever is played, their own knobs
+    // (the Morphs, A's warp) stay where the hold says, everything else keeps wandering; let go, nothing jumps.
+    {
+        Life life;
+        life.prepare (48000.0);
+        SynthParams base;
+        for (int i = 0; i < kNumParams; ++i) base.v[i] = paramSpecs()[(size_t) i].def;
+        base.v[(int) P::oscA_morph] = 0.5f;
+        SynthParams p = base;
+        for (int block = 0; block < 400; ++block) { p = base; if (block % 40 == 0) life.noteOn(); life.apply (p, 5, 512); }
+        const float held[Life::kTableTargets] = { life.tableOffset (0), life.tableOffset (1), life.tableOffset (2), life.tableOffset (3) };
+        life.holdTableOffsets (held);
+        const float where = life.shapePosition (0);
+        const float morphHeld = p.get (P::oscA_morph);
+        bool still = true, morphStill = true;
+        float minCutoff = 1e9f, maxCutoff = 0.0f;
+        for (int block = 0; block < 6000; ++block)
+        {
+            p = base;
+            if (block % 40 == 0) life.noteOn();
+            life.apply (p, 5, 512, true);
+            still = still && life.shapePosition (0) == where;
+            morphStill = morphStill && std::abs (p.get (P::oscA_morph) - morphHeld) < 1.0e-5f;
+            minCutoff = std::min (minCutoff, p.get (P::filter_cutoff)); maxCutoff = std::max (maxCutoff, p.get (P::filter_cutoff));
+        }
+        CHECK (still && morphStill);
+        CHECK (maxCutoff / minCutoff > 1.3f);          // the rest of Life goes on
+        p = base; life.apply (p, 5, 512);              // let go
+        CHECK (std::abs (p.get (P::oscA_morph) - morphHeld) < 0.02f);
+        CHECK (std::abs (life.shapePosition (0) - where) < 0.01f);
+        float furthest = 0.0f;
+        for (int block = 0; block < 6000; ++block) { p = base; if (block % 40 == 0) life.noteOn(); life.apply (p, 5, 512); furthest = std::max (furthest, std::abs (life.shapePosition (0) - where)); }
+        CHECK (furthest > 1.0f);                       // and they move again
+    }
+
+    // A hold travels with the patch.
+    {
+        Patch p;
+        CHECK (! p.toJson().contains ("lifeHold"));
+        p.lifeHold = R"json({"shapes":[[3000000001,77,0.25],[0,1,0.5],[12,13,0.75]],"knobs":[0.1,-0.05,0.0,0.02]})json";
+        const auto q = Patch::fromJson (p.toJson());
+        CHECK (q.has_value());
+        if (q)
+        {
+            const auto shapes = juce::JSON::parse (q->lifeHold)["shapes"];
+            CHECK (shapes.isArray() && shapes.size() == 3);
+            CHECK ((juce::int64) shapes[0][0] == 3000000001LL && (int) shapes[2][1] == 13 && std::abs ((double) shapes[1][2] - 0.5) < 1.0e-9);
+        }
+    }
+
+    // In the voices. With shapes arriving on the ring (and far faster than Life ever moves it), a held note
+    // keeps its level, its harmonics move, and no arrival is ever a click. Frozen, every note is the same wave.
+    for (auto* table : { "Saw", "Formant" })
+    {
+        float levelDb = 0.0f, swing = 0.0f; int made = 0;
+        const float extraJump = lifeJumpRatio (table, levelDb, swing, &made, 1.0f);
+        std::printf ("  living %-8s level %+.1f dB against the plain note, harmonics move %.1f dB every half second, %d new shapes heard, extra jump %.3f of the peak\n", table, levelDb, swing, made, extraJump);
+        CHECK (std::abs (levelDb) < 2.0f && swing > 1.5f && extraJump < 0.1f && made >= 5);
+    }
+    const float apart = lifeNoteDifferenceDb (false), together = lifeNoteDifferenceDb (true);
+    std::printf ("  six notes in a row at full Life: their harmonics differ by up to %.1f dB free, %.2f dB frozen\n", apart, together);
+    CHECK (apart > 1.0f && together < 0.1f);
+}
+
 static void testIdeas()
 {
     std::printf ("ideas and identity\n");
@@ -2904,6 +3198,7 @@ int main (int argc, char** argv)
     testSampleAnalyser();
     testSongAnalyser();
     testLife();
+    testLifeShapes();
     testIdeas();
     testLiveWrites();
     testCharacterAndEffects();

@@ -154,6 +154,7 @@ StacksAudioProcessorEditor::StacksAudioProcessorEditor (StacksAudioProcessor& p)
     helpButton.onClick = [this] { synthProcessor.setHelpTips (! synthProcessor.helpTips()); applyHelpTips(); };
     content.addAndMakeVisible (helpButton);
     content.addAndMakeVisible (lifeButton);
+    lifeButton.enableFreeze ([this] { return synthProcessor.lifeFrozen(); }, [this] (bool on) { synthProcessor.setLifeFrozen (on); });
     for (auto* b : { &settingsButton, &undoButton, &redoButton, &helpButton })
     {
         styleAsTab (*b);
@@ -406,7 +407,7 @@ void StacksAudioProcessorEditor::resized()
     header.removeFromRight (10);
     tuner.setBounds (header.removeFromRight (230).reduced (0, 8));
     header.removeFromRight (8);
-    lifeButton.setBounds (header.removeFromRight (60).withSizeKeepingCentre (58, 24));
+    lifeButton.setBounds (header.removeFromRight (62 + LifeSwitch::kFreezeWidth).withSizeKeepingCentre (60 + LifeSwitch::kFreezeWidth, 24));
     header.removeFromRight (10);
     header.removeFromLeft (112);   // the wordmark, painted
     modeButton.setBounds (header.removeFromLeft (64).withSizeKeepingCentre (62, 24));

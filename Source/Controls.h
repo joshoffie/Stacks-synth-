@@ -155,18 +155,24 @@ private:
 // is given.
 // The Life switch: Off and levels 1 to 5 as one row of small buttons (the full
 // form), or a single button that toggles Off and the last level (the compact
-// form for the header). Bound to the "life" parameter.
+// form for the header). Bound to the "life" parameter. With enableFreeze, a
+// Freeze button sits beside it: it holds the tables' shapes where they are.
 class LifeSwitch : public juce::Component,
                    private juce::AudioProcessorValueTreeState::Listener,
-                   private juce::AsyncUpdater
+                   private juce::AsyncUpdater,
+                   private juce::Timer
 {
 public:
     LifeSwitch (juce::AudioProcessorValueTreeState&, bool compact);
     ~LifeSwitch() override;
     void resized() override;
+    void enableFreeze (std::function<bool()> isFrozen, std::function<void (bool)> setFrozen);
+    static constexpr int kFreezeWidth = 62;   // the room the Freeze button wants beside the switch
 
 private:
     void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }
+    void timerCallback() override { refreshFreeze(); }
+    void refreshFreeze();
     void handleAsyncUpdate() override;
     void setLevel (int level);
     int level() const;
@@ -176,6 +182,9 @@ private:
     int lastLevel = 2;
     juce::Label caption;
     std::vector<std::unique_ptr<juce::TextButton>> buttons;   // compact: one button
+    juce::TextButton freezeButton { "Freeze" };
+    std::function<bool()> isFrozen;
+    std::function<void (bool)> setFrozen;
 };
 
 class StacksKeyboard : public juce::MidiKeyboardComponent

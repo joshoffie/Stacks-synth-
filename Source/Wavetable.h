@@ -14,6 +14,27 @@
 namespace stacks
 {
 
+// What Life needs to know about a table to reshape it: its frames, how many,
+// and the three variants it was built with. Lives as long as its table, and
+// its address is the table's identity.
+struct TableRef
+{
+    const float* data = nullptr;    // [frame][level][kStride]
+    const float* fixed = nullptr;   // the built-in variants, [variant][frame][level][kStride]
+    int frames = 0;
+    uint32_t serial = 0;            // unlike any other table's, so a new table at an old address is never mistaken for it
+    static uint32_t nextSerial() noexcept { static std::atomic<uint32_t> n { 0 }; return ++n; }
+};
+
+// Life's ring of shapes for one oscillator, as its voices read it this block
+// (LifeShapes fills it in: new shapes arrive while you play).
+struct LifeRing
+{
+    static constexpr int kSlots = 4;
+    const TableRef* table = nullptr;   // the table these shapes are of; a voice reading any other table uses that table's own three
+    const float* slot[kSlots] {};      // each [frame][level][kStride]
+};
+
 // Shared constants for every table: one cycle is kSize samples, each stored at
 // kLevels mip levels with fewer harmonics than the last, so high notes don't alias.
 struct Tables
@@ -36,6 +57,13 @@ struct Tables
     static constexpr int kLifeVariants = 3;
     static void buildLife (const float* base, int frames, std::vector<float>& life);
 
+    // One relative of a table: its harmonics reshaped the way `idea` says. The
+    // same number is always the same reshaping, whatever the table. Ideas
+    // 0 .. kLifeVariants-1 are the three every table is built with; any other
+    // number is a shape of its own (LifeShapes makes them up while you play).
+    // dst holds frames * kLevels * kStride floats, laid out [frame][level][kStride].
+    static void buildVariant (const float* base, int frames, uint32_t idea, float* dst);
+
     // The table at `morph`, blended `amt` (0..1) of the way toward the variants at
     // ring position `pos` (any value; it wraps every kLifeVariants).
     static float readLife (const float* base, const float* life, int frames, float level, float morph, float phase, float pos, float amt) noexcept
@@ -51,6 +79,15 @@ struct Tables
         const size_t span = (size_t) frames * kLevels * kStride;
         const float v0 = read (life + (size_t) i0 * span, frames, level, morph, phase);
         const float v1 = read (life + (size_t) i1 * span, frames, level, morph, phase);
+        return a + amt * (v0 + t * (v1 - v0) - a);
+    }
+
+    // The same with the two shapes handed in: `t` of the way from shape0 to shape1.
+    static float readShaped (const float* base, const float* shape0, const float* shape1, int frames, float level, float morph, float phase, float t, float amt) noexcept
+    {
+        const float a = read (base, frames, level, morph, phase);
+        const float v0 = read (shape0, frames, level, morph, phase);
+        const float v1 = read (shape1, frames, level, morph, phase);
         return a + amt * (v0 + t * (v1 - v0) - a);
     }
 
@@ -141,11 +178,13 @@ public:
     }
 
     static int levelFor (float freqHz, double sampleRate) noexcept { return Tables::levelFor (freqHz, sampleRate); }
+    const TableRef& ref (int wave) const noexcept               { return refs[wave < 0 ? 0 : wave >= kNumBuiltIn ? kNumBuiltIn - 1 : wave]; }
 
 private:
     static double sampleFn (int wave, double morph, double phase);
     std::vector<float> data;
     std::vector<float> life;   // [wave][variant][frame][level][kStride]
+    TableRef refs[kNumBuiltIn];
 };
 
 // An imported wavetable: `frames` cycles, each band-limited.
@@ -164,7 +203,8 @@ struct UserTable
         return Tables::read (data.data(), frames, level, morph, phase);
     }
     std::vector<float> life;   // the Life variants, [variant][frame][level][kStride]; empty until buildLife()
-    void buildLife()           { Tables::buildLife (data.data(), frames, life); }
+    TableRef ref;              // for Life's ring; filled in by buildLife(), after which the table must not change
+    void buildLife()           { Tables::buildLife (data.data(), frames, life); ref = { data.data(), life.data(), frames, TableRef::nextSerial() }; }
     float readLife (float level, float morph, float phase, float pos, float amt) const noexcept
     {
         return Tables::readLife (data.data(), life.empty() ? nullptr : life.data(), frames, level, morph, phase, pos, amt);

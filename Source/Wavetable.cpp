@@ -143,60 +143,141 @@ void Tables::buildMips (const float* cycle, float* dst, bool normalise)
     }
 }
 
-void Tables::buildLife (const float* base, int frames, std::vector<float>& life)
+namespace
 {
-    const size_t span = (size_t) frames * kLevels * kStride;
-    life.assign ((size_t) kLifeVariants * span, 0.0f);
-    juce::dsp::FFT fft (11);
-    std::vector<float> spectrum ((size_t) kSize * 2), cycle ((size_t) kSize);
-    auto hash = [] (uint32_t k, uint32_t salt)   // -1..1, fixed per harmonic and variant
+    // What one Life idea does to a table's harmonics.
+    struct LifeIdea
+    {
+        float tilt = 0.0f;                                // nepers per octave
+        float rippleDepth = 1.15f, rippleRate = 0.5f;     // a ripple along the harmonics: nepers, cycles per octave
+        float rippleStart = 0.0f, slide = 0.5f;           // where it starts; how far it slides from the first frame to the last (turns)
+        float even = 0.0f;                                // the even harmonics, nepers
+        float scatter = 0.5f, turn = 1.3f;                // each harmonic a little up or down, and turned in phase (radians)
+        float fresh = 0.12f;                              // faint new harmonics low down, so even a pure sine has a shape to drift into
+        float bumpAt = 0.0f, bumpWidth = 1.0f, bumpHeight = 0.0f;   // a formant: octaves above the fundamental, octaves wide, nepers (0 = none)
+        uint32_t salt = 0;
+    };
+
+    float lifeHash (uint32_t k, uint32_t salt) noexcept   // -1..1, fixed per harmonic and idea
     {
         uint32_t x = k * 2654435761u + salt * 40503u;
         x ^= x >> 15; x *= 0x2c1b3c6dU; x ^= x >> 12; x *= 0x297a2d39U; x ^= x >> 15;
         return (float) (x & 0xffffffU) / 8388608.0f - 1.0f;
-    };
-    // What makes each variant itself: a tilt (nepers per octave), a ripple along
-    // the harmonics (cycles per octave, start), how far the even harmonics move.
-    static const float tilt[kLifeVariants]   = { 0.26f, -0.32f, 0.04f };
-    static const float ripple[kLifeVariants] = { 0.45f, 0.7f, 1.1f };
-    static const float start[kLifeVariants]  = { 0.3f, 2.1f, 4.0f };
-    static const float even[kLifeVariants]   = { -0.2f, 0.8f, -1.0f };
+    }
 
-    for (int v = 0; v < kLifeVariants; ++v)
-        for (int f = 0; f < frames; ++f)
+    LifeIdea lifeIdea (uint32_t id) noexcept
+    {
+        LifeIdea d;
+        d.salt = id;
+        if (id < (uint32_t) Tables::kLifeVariants)
         {
-            const float* src = base + ((size_t) f * kLevels) * kStride;   // level 0: the full-band cycle
-            std::fill (spectrum.begin(), spectrum.end(), 0.0f);
-            double baseSq = 0.0;
-            for (int i = 0; i < kSize; ++i) { spectrum[(size_t) i] = src[i]; baseSq += (double) src[i] * src[i]; }
-            fft.performRealOnlyForwardTransform (spectrum.data(), true);
-            const float fundamental = std::hypot (spectrum[2], spectrum[3]);
-            const float frameTurn = 0.5f * (float) f / (float) juce::jmax (1, frames - 1);   // the ripple slides a little along the table
-            for (int k = 1; k < kSize / 2; ++k)
-            {
-                const float octave = std::log2 ((float) k);
-                float nepers = tilt[v] * octave
-                             + 1.15f * std::sin (juce::MathConstants<float>::twoPi * (octave * ripple[v] + frameTurn) + start[v])   // up to 10 dB either way
-                             + (k % 2 == 0 ? even[v] : 0.0f)
-                             + 0.5f * hash ((uint32_t) k, (uint32_t) v);
-                if (k == 1) nepers *= 0.25f;   // the fundamental holds the note: it barely moves
-                const float gain = std::exp (nepers);
-                const float theta = (k == 1 ? 0.15f : 1.3f) * hash ((uint32_t) k, (uint32_t) (v + 17));
-                const float c = std::cos (theta) * gain, sn = std::sin (theta) * gain;
-                float re = spectrum[(size_t) k * 2], im = spectrum[(size_t) k * 2 + 1];
-                // a few faint new harmonics low down, so even a pure sine has a shape to drift into
-                if (k >= 2 && k <= 8) im += fundamental * 0.12f / (float) k * (0.5f + 0.5f * hash ((uint32_t) k, (uint32_t) (v + 31)));
-                spectrum[(size_t) k * 2]     = re * c - im * sn;
-                spectrum[(size_t) k * 2 + 1] = re * sn + im * c;
-            }
-            spectrum[0] = spectrum[1] = 0.0f;
-            fft.performRealOnlyInverseTransform (spectrum.data());
-            double sq = 0.0;
-            for (int i = 0; i < kSize; ++i) sq += (double) spectrum[(size_t) i] * spectrum[(size_t) i];
-            const float match = sq > 1.0e-12 ? (float) std::sqrt (baseSq / sq) : 1.0f;   // as loud as the frame it came from
-            for (int i = 0; i < kSize; ++i) cycle[(size_t) i] = spectrum[(size_t) i] * match;
-            buildMips (cycle.data(), life.data() + (size_t) v * span + ((size_t) f * kLevels) * kStride, false);
+            // The three every table is built with: a tilt, a ripple, how far the even harmonics move.
+            static const float tilt[Tables::kLifeVariants]   = { 0.26f, -0.32f, 0.04f };
+            static const float ripple[Tables::kLifeVariants] = { 0.45f, 0.7f, 1.1f };
+            static const float start[Tables::kLifeVariants]  = { 0.3f, 2.1f, 4.0f };
+            static const float even[Tables::kLifeVariants]   = { -0.2f, 0.8f, -1.0f };
+            d.tilt = tilt[id]; d.rippleRate = ripple[id]; d.rippleStart = start[id]; d.even = even[id];
+            return d;
         }
+        // Any other number: every trait drawn from the number itself, so no two are alike
+        // and the same number is the same shape on any table, on any day.
+        auto u = [id] (uint32_t n) { return 0.5f * (lifeHash (n * 7919u + 1u, id ^ 0x9e3779b9u) + 1.0f); };   // 0..1
+        d.tilt        = -0.34f + 0.64f * u (1);
+        d.rippleDepth = 0.7f + 0.65f * u (2);
+        d.rippleRate  = 0.35f + 0.9f * u (3);
+        d.rippleStart = juce::MathConstants<float>::twoPi * u (4);
+        d.slide       = -0.9f + 1.8f * u (5);
+        d.even        = -1.0f + 1.9f * u (6);
+        d.scatter     = 0.3f + 0.35f * u (7);
+        d.turn        = 0.8f + 0.8f * u (8);
+        d.fresh       = 0.06f + 0.1f * u (9);
+        if (u (10) < 0.6f)   // most carry a formant somewhere between the 2nd and the 40th harmonic; one in four of those is a dip
+        {
+            d.bumpAt     = 1.0f + 4.3f * u (11);
+            d.bumpWidth  = 0.35f + 0.45f * u (12);
+            d.bumpHeight = (0.6f + 0.8f * u (13)) * (u (14) < 0.25f ? -1.0f : 1.0f);
+        }
+        return d;
+    }
+}
+
+void Tables::buildVariant (const float* base, int frames, uint32_t idea, float* dst)
+{
+    static thread_local std::unique_ptr<juce::dsp::FFT> fft;
+    if (fft == nullptr)
+        fft = std::make_unique<juce::dsp::FFT> (11);
+    std::vector<float> spectrum ((size_t) kSize * 2), cycle ((size_t) kSize);
+    const auto d = lifeIdea (idea);
+
+    for (int f = 0; f < frames; ++f)
+    {
+        const float* src = base + ((size_t) f * kLevels) * kStride;   // level 0: the full-band cycle
+        std::fill (spectrum.begin(), spectrum.end(), 0.0f);
+        double baseSq = 0.0;
+        for (int i = 0; i < kSize; ++i) { spectrum[(size_t) i] = src[i]; baseSq += (double) src[i] * src[i]; }
+        fft->performRealOnlyForwardTransform (spectrum.data(), true);
+        const float fundamental = std::hypot (spectrum[2], spectrum[3]);
+        double restBefore = 0.0;
+        for (int k = 2; k < kSize / 2; ++k) restBefore += (double) spectrum[(size_t) k * 2] * spectrum[(size_t) k * 2] + (double) spectrum[(size_t) k * 2 + 1] * spectrum[(size_t) k * 2 + 1];
+        const float frameTurn = d.slide * (float) f / (float) juce::jmax (1, frames - 1);   // the ripple slides a little along the table
+        for (int k = 1; k < kSize / 2; ++k)
+        {
+            const float octave = std::log2 ((float) k);
+            float nepers = d.tilt * octave
+                         + d.rippleDepth * std::sin (juce::MathConstants<float>::twoPi * (octave * d.rippleRate + frameTurn) + d.rippleStart)   // up to 10 dB either way
+                         + (k % 2 == 0 ? d.even : 0.0f)
+                         + d.scatter * lifeHash ((uint32_t) k, d.salt);
+            if (d.bumpHeight != 0.0f)
+            {
+                const float x = (octave - d.bumpAt) / d.bumpWidth;
+                nepers += d.bumpHeight * std::exp (-0.5f * x * x);
+            }
+            if (k == 1) nepers *= 0.25f;   // the fundamental holds the note: it barely moves
+            const float gain = std::exp (nepers);
+            const float theta = (k == 1 ? 0.15f : d.turn) * lifeHash ((uint32_t) k, d.salt + 17u);
+            const float c = std::cos (theta) * gain, sn = std::sin (theta) * gain;
+            float re = spectrum[(size_t) k * 2], im = spectrum[(size_t) k * 2 + 1];
+            if (k >= 2 && k <= 8) im += fundamental * d.fresh / (float) k * (0.5f + 0.5f * lifeHash ((uint32_t) k, d.salt + 31u));
+            spectrum[(size_t) k * 2]     = re * c - im * sn;
+            spectrum[(size_t) k * 2 + 1] = re * sn + im * c;
+        }
+        spectrum[0] = spectrum[1] = 0.0f;
+        // The body stays: however the harmonics were reshaped, the fundamental's share of the
+        // sound ends within kBodyDb of where the table has it, so a shape never thins a bass
+        // out or buries a bright table under its own fundamental.
+        {
+            constexpr double kBodyDb = 6.0;
+            const double oneBefore = (double) fundamental * fundamental;
+            const double oneAfter = (double) spectrum[2] * spectrum[2] + (double) spectrum[3] * spectrum[3];
+            double restAfter = 0.0;
+            for (int k = 2; k < kSize / 2; ++k) restAfter += (double) spectrum[(size_t) k * 2] * spectrum[(size_t) k * 2] + (double) spectrum[(size_t) k * 2 + 1] * spectrum[(size_t) k * 2 + 1];
+            const double shareBefore = oneBefore / (oneBefore + restBefore + 1.0e-30), shareAfter = oneAfter / (oneAfter + restAfter + 1.0e-30);
+            if (shareBefore > 1.0e-4 && oneAfter > 0.0 && restAfter > 0.0)
+            {
+                const double lowest = shareBefore * std::pow (10.0, -kBodyDb / 10.0), highest = std::min (0.9999, shareBefore * std::pow (10.0, kBodyDb / 10.0));
+                const double wanted = juce::jlimit (lowest, std::max (lowest, highest), shareAfter);
+                if (wanted != shareAfter)
+                {
+                    const float g = (float) std::sqrt (oneAfter * (1.0 - wanted) / (wanted * restAfter));
+                    for (int k = 2; k < kSize / 2; ++k) { spectrum[(size_t) k * 2] *= g; spectrum[(size_t) k * 2 + 1] *= g; }
+                }
+            }
+        }
+        fft->performRealOnlyInverseTransform (spectrum.data());
+        double sq = 0.0;
+        for (int i = 0; i < kSize; ++i) sq += (double) spectrum[(size_t) i] * spectrum[(size_t) i];
+        const float match = sq > 1.0e-12 ? (float) std::sqrt (baseSq / sq) : 1.0f;   // as loud as the frame it came from
+        for (int i = 0; i < kSize; ++i) cycle[(size_t) i] = spectrum[(size_t) i] * match;
+        buildMips (cycle.data(), dst + ((size_t) f * kLevels) * kStride, false);
+    }
+}
+
+void Tables::buildLife (const float* base, int frames, std::vector<float>& life)
+{
+    const size_t span = (size_t) frames * kLevels * kStride;
+    life.assign ((size_t) kLifeVariants * span, 0.0f);
+    for (int v = 0; v < kLifeVariants; ++v)
+        buildVariant (base, frames, (uint32_t) v, life.data() + (size_t) v * span);
 }
 
 WavetableBank::WavetableBank()
@@ -224,6 +305,8 @@ WavetableBank::WavetableBank()
         Tables::buildLife (data.data() + (size_t) wave * span, kFrames, one);
         std::copy (one.begin(), one.end(), life.begin() + (std::ptrdiff_t) ((size_t) wave * Tables::kLifeVariants * span));
     }
+    for (int wave = 0; wave < kNumBuiltIn; ++wave)
+        refs[wave] = { data.data() + (size_t) wave * span, life.data() + (size_t) wave * Tables::kLifeVariants * span, kFrames, TableRef::nextSerial() };
 }
 
 //==============================================================================

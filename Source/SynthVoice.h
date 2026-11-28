@@ -48,6 +48,8 @@ struct VoiceContext
     float lfoGlobalValue[kNumLfos] {};        // free-running value at block start (used for Random shape)
     float lifeShapeAmt = 0.0f;                // Life: how far every table is blended toward its variants this block (0 = the table exactly)
     float lifeShapePos[kNumOscs] {};          // Life: where on the ring of variants each oscillator's table is
+    LifeRing lifeRing[kNumOscs];              // Life: the shapes on that ring, new ones arriving while it plays (empty: each table's own three)
+    bool lifeHeld = false;                    // Life: the tables are frozen, so every note reads the same shape
 };
 
 // Applies `delta` (fraction of knob travel) to a float parameter inside its own
@@ -267,6 +269,9 @@ private:
     float foldPrevA[kMaxUnison] {}, foldPrevB[kMaxUnison] {}, foldPrevC[kMaxUnison] {};   // the fold warp's previous inputs
     float lifeAmt = 0.0f, lifePos[kNumOscs] {};   // Life's table shape for this sub-block
     float lifeNoteOffset = 0.0f;                  // each note sits a little apart on the ring, so two notes never have quite the same wave
+    float lifeSpread = 0.0f;                      // that offset as it is now: it eases to nothing while the tables are frozen
+    int lifeSlot0[kNumOscs] {}, lifeSlot1[kNumOscs] {};   // the two ring slots each oscillator reads between this sub-block
+    float lifeBlend[kNumOscs] {};
     float subPhase = 0.0f;
     float lfoNotePhase[kNumLfos] {}, lfoHeld[kNumLfos] {};
     SynthParams local;              // this sub-block's modulated copy of the parameters

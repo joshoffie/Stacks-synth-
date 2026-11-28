@@ -169,15 +169,30 @@ chain order, the arpeggiator, the sampler) sets targets per mode, and a child
 that lands too close is repaired with directed idea moves, not noise.
 
 **Life** (Off, 1 to 5; on Home and in the header) lets a sound slowly wander
-as it plays. Its heart is the wavetable itself: every table (built-in,
-imported or designed) carries three reshaped relatives of itself, the same
-frames with their harmonics tilted, rippled, rebalanced and turned in phase,
-as loud as the original, and each oscillator's voices read a blend that drifts
-around that ring, pushed on by every note. Level 1 blends 15% of the way and
-takes three minutes a turn; level 5 goes all the way and, played, reaches a
-new shape every few seconds. The Shape displays draw the living wave. Around
-that, slow noise plus a nudge on every note moves eighteen knobs a little, as
-an offset layer. Off is the preset exactly. It saves with the preset.
+as it plays. Its heart is the wavetable itself. Each oscillator's voices read
+a blend of the table and two reshaped relatives of it (the same frames with
+their harmonics tilted, rippled, rebalanced, given a formant, turned in phase;
+as loud as the original, the fundamental within 6 dB of where the table has
+it), at a position that drifts around a ring of four and is pushed on by every
+note. The relatives are made while you play: a background thread keeps making
+up new ones, each from a number nobody has used, and each goes into a slot of
+the ring that no voice is reading. So the shape a table is wandering toward is
+always one it has never been, nothing repeats, and nothing is swapped while it
+can be heard. A table starts on the three relatives it was built with and is
+all new within one turn. Level 1 blends 15% of the way and takes minutes a
+turn; level 5 goes all the way and, played, reaches a new shape every few
+seconds. The Shape displays draw the living wave. Around that, slow noise plus
+a nudge on every note moves eighteen knobs a little, as an offset layer. Off
+is the preset exactly. It saves with the preset.
+
+**Freeze** (beside Life) holds the tables where they are: the two shapes each
+oscillator sits between, how far between, and where the Morphs and A's warp
+had drifted to. Every note then reads the same wave, while the rest of Life
+goes on. A shape is only a number, so the hold is a few numbers kept with the
+project and the patch; loaded another day, in another copy, it is the same
+wave sample for sample. Click again and the tables move on from there.
+(`Source/LifeShapes.h`; `StacksTests` "life shapes"; `StacksUiKit
+--freeze-check` runs it in the real plug-in.)
 
 ## The AI Lab
 

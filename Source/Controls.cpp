@@ -765,8 +765,45 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
 
 LifeSwitch::~LifeSwitch()
 {
+    stopTimer();
     apvts.removeParameterListener ("life", this);
     cancelPendingUpdate();
+}
+
+void LifeSwitch::enableFreeze (std::function<bool()> frozenNow, std::function<void (bool)> freeze)
+{
+    isFrozen = std::move (frozenNow);
+    setFrozen = std::move (freeze);
+    freezeButton.setClickingTogglesState (false);
+    freezeButton.setWantsKeyboardFocus (false);
+    freezeButton.setMouseClickGrabsKeyboardFocus (false);
+    freezeButton.setColour (juce::TextButton::buttonOnColourId, colours::accent);
+    freezeButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+    freezeButton.setTooltip ("Freeze: holds the wavetables' shapes exactly as they are right now, so the wave you are hearing stays. Life keeps moving everything else. It is saved with the sound; click again to let the tables move on from here.");
+    if (compact)
+    {
+        styleAsTab (freezeButton);
+        freezeButton.getProperties().set ("bright", true);
+    }
+    freezeButton.onClick = [this]
+    {
+        if (setFrozen && isFrozen) setFrozen (! isFrozen());
+        refreshFreeze();
+    };
+    addAndMakeVisible (freezeButton);
+    startTimerHz (4);   // a loaded sound may bring its own hold, or let one go
+    refreshFreeze();
+    resized();
+}
+
+void LifeSwitch::refreshFreeze()
+{
+    if (! isFrozen)
+        return;
+    const bool on = isFrozen();
+    freezeButton.setToggleState (on, juce::dontSendNotification);
+    freezeButton.setButtonText (on ? "Frozen" : "Freeze");
+    freezeButton.setEnabled (on || level() > 0);   // nothing to hold while Life is off
 }
 
 int LifeSwitch::level() const
@@ -797,11 +834,17 @@ void LifeSwitch::handleAsyncUpdate()
     else
         for (int i = 0; i < (int) buttons.size(); ++i)
             buttons[(size_t) i]->setToggleState (i == l, juce::dontSendNotification);
+    refreshFreeze();
 }
 
 void LifeSwitch::resized()
 {
     auto r = getLocalBounds();
+    if (isFrozen)
+    {
+        freezeButton.setBounds (r.removeFromRight (juce::jmin (kFreezeWidth, r.getWidth() / 2)));
+        r.removeFromRight (compact ? 2 : 8);
+    }
     if (compact) { buttons[0]->setBounds (r); return; }
     caption.setBounds (r.removeFromLeft (34));
     r.removeFromLeft (6);
