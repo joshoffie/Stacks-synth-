@@ -20,7 +20,7 @@ namespace
     public:
         explicit TuningBadge (StacksAudioProcessor& p) : processor (p)
         {
-            setTooltip ("While a sound plays, press 1 (trash) to 5 (whoa); 3 is fine. Your ratings steer the sounds Stacks makes for you. Click to see what it has learned, or to start over.");
+            setTooltip ("While a sound plays, press 1 (trash) to 5 (whoa); 3 is fine. Your ratings steer the sounds Stacks makes for you. Click to rate with the mouse, to see what it has learned, or to start over.");
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
             startTimerHz (10);
         }
@@ -55,6 +55,11 @@ namespace
             for (const auto& line : sentences)
                 m.addItem (juce::PopupMenu::Item (line).setEnabled (false));
             m.addSeparator();
+            // Rating without the keyboard: some hosts keep the number keys for themselves.
+            m.addSectionHeader ("Rate the sound that is playing");
+            static const char* const labels[] = { "1  Trash", "2  Meh", "3  Fine", "4  Good", "5  Whoa" };
+            for (int v = 1; v <= 5; ++v) m.addItem (10 + v, labels[v - 1]);
+            m.addSeparator();
             m.addItem (1, "Start over: forget my ratings...", processor.tasteProfile().rated > 0);
             m.addItem (2, "Show the ratings folder");
             juce::Component::SafePointer<TuningBadge> safe (this);
@@ -63,6 +68,7 @@ namespace
                 if (safe == nullptr) return;
                 if (r == 2) { auto folder = StacksAudioProcessor::ratingsFolder(); folder.createDirectory(); folder.revealToUser(); }
                 if (r == 1) safe->confirmForget();
+                if (r > 10 && r <= 15) safe->processor.rateCurrent (r - 10);
             });
         }
 

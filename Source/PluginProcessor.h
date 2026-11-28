@@ -148,6 +148,7 @@ public:
     bool tuningMode() const                                { return tuning; }
     // Taste: what the player's ratings have taught this copy. Every generation request carries it.
     const TasteProfile& tasteProfile() const               { return taste; }
+    const TasteProfile& tasteForNextBatch();               // the profile a generation starting now gets: re-read first if another open copy of Stacks rated or forgot since
     void forgetRatings();                                  // Settings > Start over: the logs move to a Forgotten folder, the profile is empty again
     void rateCurrent (int verdict);                        // 1 trash .. 3 fine .. 5 whoa
     struct Rating { int verdict = 0; double atMs = 0.0; };
@@ -413,6 +414,8 @@ private:
     void applyTweak (const std::vector<TweakChange>&, const juce::String& summary);
     bool tuning = false;
     TasteProfile taste;
+    juce::int64 tasteSignature = -1;                       // the ratings folder as last read (sizes and dates), to notice another copy's ratings
+    static juce::int64 ratingsSignature();
     void refreshTaste();
     Rating lastRatingMade;
     int ratedThisSession = 0;

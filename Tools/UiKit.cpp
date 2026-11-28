@@ -317,20 +317,86 @@ namespace
     }
 }
 
+namespace
+{
+    // Proves that a rating is part of this player's Stacks the moment it is made:
+    // every press moves the profile at once, a pattern switches on with the press
+    // that completes it, the next generation request carries it, a second open
+    // copy sees it without a restart, and forgetting empties both. Runs only in a
+    // throwaway home (CFFIXED_USER_HOME), never against a real library.
+    int tasteCheck()
+    {
+        using namespace stacks;
+        if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+        {
+            std::printf ("set CFFIXED_USER_HOME to an empty folder first: this test writes ratings\n");
+            return 2;
+        }
+        int failures = 0;
+        auto check = [&] (bool ok, const juce::String& what) { std::printf ("  %s  %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+        std::printf ("Taste check in %s\n", StacksAudioProcessor::ratingsFolder().getFullPathName().toRawUTF8());
+        auto a = std::make_unique<StacksAudioProcessor>();
+        auto b = std::make_unique<StacksAudioProcessor>();   // a second open copy, as a second track or the standalone would be
+        check (a->tasteProfile().rated == 0 && b->tasteProfile().isEmpty(), "a fresh home starts with no ratings");
+        const float hp24 = (float) filterTypeNames().indexOf ("HP24"), lp12 = (float) filterTypeNames().indexOf ("LP12");
+        auto pad = [] (float filterType, int i) { Patch p; p.name = "Check " + juce::String (i); p.category = "Pad"; p.set (P::filter_type, filterType); p.set (P::filter_cutoff, 400.0f + 137.0f * (float) i); return p; };
+        auto avoidsHp = [] (const TasteProfile& t) { for (const auto& av : t.avoids) if (av.feature == "filter: HP24" && av.kind == "pad") return true; return false; };
+
+        bool everyPressCounted = true, tooEarly = false;
+        for (int i = 0; i < 6; ++i)
+        {
+            a->applyPatch (pad (hp24, i));
+            a->rateCurrent (1);
+            everyPressCounted = everyPressCounted && a->tasteProfile().rated == i + 1;
+            tooEarly = tooEarly || avoidsHp (a->tasteProfile());
+        }
+        check (everyPressCounted, "each of six presses is in the profile the moment it is made (rated 1..6)");
+        check (! tooEarly, "six trash pads alone change nothing: no good pads to compare with yet");
+        int switchedOnAt = -1;
+        for (int i = 0; i < 6; ++i)
+        {
+            a->applyPatch (pad (lp12, 10 + i));
+            a->rateCurrent (4);
+            everyPressCounted = everyPressCounted && a->tasteProfile().rated == 7 + i;
+            if (switchedOnAt < 0 && avoidsHp (a->tasteProfile())) switchedOnAt = i + 1;
+        }
+        check (everyPressCounted && a->tasteProfile().rated == 12, "twelve presses, twelve ratings");
+        check (switchedOnAt == 5, "the avoid switches on with the fifth good pad, on that press (it switched on at press " + juce::String (switchedOnAt) + ")");
+        const auto& next = a->tasteForNextBatch();
+        Patch offender = pad (hp24, 99);
+        check (avoidsHp (next) && next.avoidedTraitsIn (offender).contains ("filter: HP24"), "the next generation request carries it: a pad through HP24 is marked for steering");
+        Patch steered = offender;
+        check (steerAwayFromAvoided (steered, next, 7) == 0 && filterTypeNames()[(int) steered.get (P::filter_type)].startsWith ("LP"), "and comes out with a low-pass");
+        check (b->tasteProfile().rated == 0, "the second copy has not looked yet");
+        check (b->tasteForNextBatch().rated == 12 && avoidsHp (b->tasteForNextBatch()), "the second copy's next batch sees all twelve without a restart");
+        a->forgetRatings();
+        check (a->tasteProfile().isEmpty() && a->tasteProfile().rated == 0, "Start over empties the profile at once");
+        check (b->tasteForNextBatch().isEmpty(), "and the second copy's next batch is back to day one too");
+        check (StacksAudioProcessor::ratingsFolder().findChildFiles (juce::File::findDirectories, false, "Forgotten*").size() == 1, "the forgotten ratings were kept in a Forgotten folder");
+        a->applyPatch (pad (lp12, 50)); a->rateCurrent (5);
+        check (a->tasteProfile().rated == 1, "rating after a reset starts a new count");
+        std::printf ("%s\n", failures == 0 ? "TASTE CHECK PASSED" : "TASTE CHECK FAILED");
+        return failures == 0 ? 0 : 1;
+    }
+}
+
 int main (int argc, char** argv)
 {
-    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke"))
+    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check"))
     {
         std::printf ("usage: StacksUiKit <output directory> [scale] [preset.json]   (screens labeled with skin file names)\n"
                      "       StacksUiKit --export-skin <output directory> [scale]\n"
                      "       StacksUiKit --plain <output directory> [scale]  (screens without the file-name labels)\n"
                      "       StacksUiKit --tree-shot <output directory> [--fake] [--annotate]   (screens with a grown family tree)\n"
-                     "       StacksUiKit --smoke                              (first-launch test: grow five pads, play, save)\n");
+                     "       StacksUiKit --smoke                              (first-launch test: grow five pads, play, save)\n"
+                     "       StacksUiKit --taste-check                        (a rating is part of the profile at once; needs CFFIXED_USER_HOME set to an empty folder)\n");
         return 2;
     }
     juce::ScopedJuceInitialiser_GUI init;
     if (juce::String (argv[1]) == "--smoke")
         return smokeTest();
+    if (juce::String (argv[1]) == "--taste-check")
+        return tasteCheck();
     if (juce::String (argv[1]) == "--tree-shot" && argc > 2)
     {
         // Two batches (a kind, then a mix of two of its sounds), then every screen rendered with the tree in place.

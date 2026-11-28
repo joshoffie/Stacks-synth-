@@ -1577,7 +1577,7 @@ void StacksAudioProcessor::cancelGeneration()
 
 void StacksAudioProcessor::startGeneration (GenerationRequest req)
 {
-    req.taste = taste;   // every sound this copy writes answers to its player's ratings
+    req.taste = tasteForNextBatch();   // every sound this copy writes answers to its player's ratings, including ones made in another open copy
     if (labState.generating)
         return;
 
@@ -1908,6 +1908,25 @@ juce::File StacksAudioProcessor::ratingsFolder()
 void StacksAudioProcessor::refreshTaste()
 {
     taste = TasteProfile::fromFolder (ratingsFolder());
+    tasteSignature = ratingsSignature();
+}
+
+// The ratings folder in one number: every log's size and date. Another open
+// copy of Stacks (a second track, the standalone beside the host) writes to
+// the same folder; when the number moves, this copy reads the folder again.
+juce::int64 StacksAudioProcessor::ratingsSignature()
+{
+    juce::int64 sig = 0;
+    for (const auto& f : ratingsFolder().findChildFiles (juce::File::findFiles, false, "*.jsonl"))
+        sig = sig * 31 + f.getSize() + f.getLastModificationTime().toMilliseconds() + f.getFileName().hashCode64();
+    return sig;
+}
+
+const TasteProfile& StacksAudioProcessor::tasteForNextBatch()
+{
+    if (ratingsSignature() != tasteSignature)
+        refreshTaste();
+    return taste;
 }
 
 void StacksAudioProcessor::forgetRatings()
@@ -1920,6 +1939,7 @@ void StacksAudioProcessor::forgetRatings()
         f.moveFileTo (away.getChildFile (f.getFileName()));
     }
     taste = TasteProfile();
+    tasteSignature = ratingsSignature();
     lastRatingMade = {};
     ratedThisSession = 0;
     labState.status = "Ratings forgotten: Stacks generates as it did on the first day";
