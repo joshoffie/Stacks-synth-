@@ -211,6 +211,7 @@ void SynthVoice::beginNote (int midiNoteNumber, float vel, int pitchWheel, int m
         phaseC[u] = rng.nextFloat();
         foldPrevA[u] = foldPrevB[u] = foldPrevC[u] = 0.0f;
     }
+    lifeNoteOffset = 0.5f * rng.nextFloat();
     subPhase = 0.0f;
     for (int k = 0; k < kNumLfos; ++k)
     {
@@ -328,10 +329,10 @@ float SynthVoice::lfoValueFor (int k, const SynthParams& p, int sampleInBlock, i
 float SynthVoice::readWave (int osc, int wave, float mip, float morph, float phase) const noexcept
 {
     if (wave < WavetableBank::kNumBuiltIn)
-        return ctx.bank->read (wave, mip, morph, phase);
+        return lifeAmt > 0.001f ? ctx.bank->readLife (wave, mip, morph, phase, lifePos[osc], lifeAmt) : ctx.bank->read (wave, mip, morph, phase);
     const int slot = wave >= kCustomWave ? UserWavetables::customSlot (osc) : wave - WavetableBank::kNumBuiltIn;
     if (auto* table = ctx.user != nullptr ? ctx.user->active (slot) : nullptr)
-        return table->read (mip, morph, phase);
+        return lifeAmt > 0.001f ? table->readLife (mip, morph, phase, lifePos[osc], lifeAmt) : table->read (mip, morph, phase);
     return std::sin (twoPi * phase);
 }
 
@@ -630,6 +631,8 @@ void SynthVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSample
         const bool split        = routing == 3;
         const bool useC         = levelC > 0.0001f;
         const float fmDepth     = fm * fm * 2.0f;        // cycles of phase excursion
+        lifeAmt = ctx.lifeShapeAmt;                       // Life: the tables' own shapes drift (readWave blends toward their variants)
+        for (int o = 0; o < kNumOscs; ++o) lifePos[o] = ctx.lifeShapePos[o] + lifeNoteOffset;
 
         // The copies sit like a JP-8000 stack: the outer ones carry the full
         // detune and the inner ones bunch toward the centre (|x|^1.6), the outer

@@ -216,6 +216,14 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     for (const auto meta : midi)
         if (meta.getMessage().isNoteOn()) life.noteOn();
     life.apply (params, params.geti (P::life), numSamples);
+    // The tables' own shapes: how far toward their variants, and where on the ring (also shown by the wave displays).
+    voiceContext.lifeShapeAmt = Life::shapeAmount (params.geti (P::life));
+    lifeShapeAmtShown.store (voiceContext.lifeShapeAmt, std::memory_order_relaxed);
+    for (int o = 0; o < kNumOscs; ++o)
+    {
+        voiceContext.lifeShapePos[o] = life.shapePosition (o);
+        lifeShapePosShown[(size_t) o].store (voiceContext.lifeShapePos[o], std::memory_order_relaxed);
+    }
     lastBlockMs.store (juce::Time::getMillisecondCounter(), std::memory_order_relaxed);
 
     std::optional<double> ppq;

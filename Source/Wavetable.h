@@ -23,7 +23,36 @@ struct Tables
     static constexpr int kStride = kSize + 1; // +1 guard sample for interpolation
 
     // Band-limits one cycle into kLevels tables (dst holds kLevels * kStride floats).
-    static void buildMips (const float* cycle, float* dst);
+    // `normalise` scales the full-bandwidth cycle to peak 1 first.
+    static void buildMips (const float* cycle, float* dst, bool normalise = true);
+
+    // Life: every table carries kLifeVariants relatives of itself, the same
+    // frames with their harmonics reshaped (a tilt, a moving formant ripple, the
+    // odd/even balance, each harmonic a little up or down and turned in phase,
+    // a few faint new ones), as loud as the original. A voice reads between two
+    // neighbouring variants at a slowly wandering position and blends that with
+    // the table itself, so the wave's own shape drifts while it plays instead of
+    // only its Morph position. Laid out [variant][frame][level][kStride].
+    static constexpr int kLifeVariants = 3;
+    static void buildLife (const float* base, int frames, std::vector<float>& life);
+
+    // The table at `morph`, blended `amt` (0..1) of the way toward the variants at
+    // ring position `pos` (any value; it wraps every kLifeVariants).
+    static float readLife (const float* base, const float* life, int frames, float level, float morph, float phase, float pos, float amt) noexcept
+    {
+        const float a = read (base, frames, level, morph, phase);
+        if (amt <= 0.001f || life == nullptr)
+            return a;
+        pos -= (float) kLifeVariants * std::floor (pos / (float) kLifeVariants);
+        int i0 = (int) pos;
+        if (i0 >= kLifeVariants) i0 = kLifeVariants - 1;
+        const float t = pos - (float) i0;
+        const int i1 = (i0 + 1) % kLifeVariants;
+        const size_t span = (size_t) frames * kLevels * kStride;
+        const float v0 = read (life + (size_t) i0 * span, frames, level, morph, phase);
+        const float v1 = read (life + (size_t) i1 * span, frames, level, morph, phase);
+        return a + amt * (v0 + t * (v1 - v0) - a);
+    }
 
     // Mip level whose harmonics stay below Nyquist for this fundamental.
     static int levelFor (float freqHz, double sampleRate) noexcept
@@ -104,12 +133,19 @@ public:
     {
         return Tables::read (data.data() + (size_t) wave * kFrames * kLevels * kStride, kFrames, level, morph, phase);
     }
+    // The table with Life: its shape `amt` of the way toward its variants at `pos`.
+    float readLife (int wave, float level, float morph, float phase, float pos, float amt) const noexcept
+    {
+        const size_t span = (size_t) kFrames * kLevels * kStride;
+        return Tables::readLife (data.data() + (size_t) wave * span, life.data() + (size_t) wave * Tables::kLifeVariants * span, kFrames, level, morph, phase, pos, amt);
+    }
 
     static int levelFor (float freqHz, double sampleRate) noexcept { return Tables::levelFor (freqHz, sampleRate); }
 
 private:
     static double sampleFn (int wave, double morph, double phase);
     std::vector<float> data;
+    std::vector<float> life;   // [wave][variant][frame][level][kStride]
 };
 
 // An imported wavetable: `frames` cycles, each band-limited.
@@ -126,6 +162,12 @@ struct UserTable
     float read (float level, float morph, float phase) const noexcept
     {
         return Tables::read (data.data(), frames, level, morph, phase);
+    }
+    std::vector<float> life;   // the Life variants, [variant][frame][level][kStride]; empty until buildLife()
+    void buildLife()           { Tables::buildLife (data.data(), frames, life); }
+    float readLife (float level, float morph, float phase, float pos, float amt) const noexcept
+    {
+        return Tables::readLife (data.data(), life.empty() ? nullptr : life.data(), frames, level, morph, phase, pos, amt);
     }
 };
 

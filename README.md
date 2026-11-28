@@ -169,8 +169,15 @@ chain order, the arpeggiator, the sampler) sets targets per mode, and a child
 that lands too close is repaired with directed idea moves, not noise.
 
 **Life** (Off, 1 to 5; on Home and in the header) lets a sound slowly wander
-as it plays: slow noise plus a nudge on every note on eighteen knobs, as an
-offset layer. Off is the preset exactly. It saves with the preset.
+as it plays. Its heart is the wavetable itself: every table (built-in,
+imported or designed) carries three reshaped relatives of itself, the same
+frames with their harmonics tilted, rippled, rebalanced and turned in phase,
+as loud as the original, and each oscillator's voices read a blend that drifts
+around that ring, pushed on by every note. Level 1 blends 15% of the way and
+takes three minutes a turn; level 5 goes all the way and, played, reaches a
+new shape every few seconds. The Shape displays draw the living wave. Around
+that, slow noise plus a nudge on every note moves eighteen knobs a little, as
+an offset layer. Off is the preset exactly. It saves with the preset.
 
 ## The AI Lab
 

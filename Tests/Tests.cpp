@@ -279,6 +279,14 @@ static void testEngine()
         std::printf ("  warp alias %-18s %6.1f dB\n", w.name, a);
         CHECK (a < -30.0f);
     }
+    // Life reshaping a held note's table at full strength: the timbre wanders, the level holds, nothing clicks.
+    for (auto* table : { "Saw", "Sine", "Formant" })
+    {
+        float levelDb = 0.0f, swing = 1.0f;
+        const float extraJump = lifeJumpRatio (table, levelDb, swing);
+        std::printf ("  life on %-8s level %+.1f dB against the plain note, harmonics move %.1f dB every half second, extra jump %.3f of the peak\n", table, levelDb, swing, extraJump);
+        CHECK (std::abs (levelDb) < 2.0f && swing > 1.5f && extraJump < 0.1f);
+    }
     const float jump = stealJumpRatio();
     std::printf ("  voice stealing: largest jump %.3f of the peak (a cut is near 1, a sine's own slope 0.03)\n", jump);
     CHECK (jump < 0.12f);
@@ -1770,6 +1778,70 @@ static void testLife()
     CHECK (inRange);
     CHECK (maxCutoff / minCutoff > 1.5f && maxCutoff / minCutoff < 40.0f);   // it moves, within reason
     CHECK (p.v[(int) P::oscA_wave] == base.v[(int) P::oscA_wave]);            // choices never move
+
+    // Life reshapes the tables themselves. Off is the table exactly; each level reaches further; the
+    // position drifts, faster at 5 than at 1, and every note pushes it on without a step.
+    CHECK (Life::shapeAmount (0) == 0.0f && Life::shapeAmount (5) == 1.0f);
+    for (int l = 1; l <= 5; ++l) CHECK (Life::shapeAmount (l) > Life::shapeAmount (l - 1));
+    auto travel = [&] (int level, bool notes, float& biggestStep)
+    {
+        Life l; l.prepare (48000.0);
+        SynthParams q = base;
+        l.apply (q, level, 512);
+        const float start = l.shapePosition (0);
+        float last = start; biggestStep = 0.0f;
+        for (int block = 0; block < 5625; ++block)   // one minute
+        {
+            q = base;
+            if (notes && block % 47 == 0) l.noteOn();   // two notes a second
+            l.apply (q, level, 512);
+            biggestStep = juce::jmax (biggestStep, std::abs (l.shapePosition (0) - last));
+            last = l.shapePosition (0);
+        }
+        return std::abs (last - start);
+    };
+    float step1 = 0.0f, step5 = 0.0f, stepPlayed = 0.0f;
+    const float idle1 = travel (1, false, step1), idle5 = travel (5, false, step5), played5 = travel (5, true, stepPlayed);
+    std::printf ("  table shape travel in a minute (ring of %d): level 1 idle %.2f, level 5 idle %.2f, level 5 played %.2f; largest step per block %.4f\n", Tables::kLifeVariants, idle1, idle5, played5, stepPlayed);
+    CHECK (idle1 > 0.3f && idle5 > 2.0f * idle1);     // it drifts on its own, more at 5
+    CHECK (played5 > idle5 * 1.5f);                    // playing moves it more than idling
+    CHECK (stepPlayed < 0.03f);                        // eased: no audible jump in the blend from one block to the next
+
+    // The variants: as loud as the table, band-limited like it, a different shape, and none of it at amount 0.
+    juce::SharedResourcePointer<WavetableBank> bank;
+    const int saw = waveNames().indexOf ("Saw"), sine = waveNames().indexOf ("Sine");
+    auto rmsOf = [] (const std::function<float (float)>& fn) { double sq = 0.0; for (int i = 0; i < 2048; ++i) { const float v = fn ((float) i / 2048.0f); sq += v * v; } return (float) std::sqrt (sq / 2048.0); };
+    auto distance = [] (const std::function<float (float)>& a, const std::function<float (float)>& b) { double d = 0.0; for (int i = 0; i < 2048; ++i) d += std::abs (a ((float) i / 2048.0f) - b ((float) i / 2048.0f)); return (float) (d / 2048.0); };
+    auto plain = [&] (float ph) { return bank->read (saw, 0, 0.7f, ph); };
+    CHECK (distance (plain, [&] (float ph) { return bank->readLife (saw, 0.0f, 0.7f, ph, 1.3f, 0.0f); }) == 0.0f);   // Off: the table exactly
+    for (float pos : { 0.0f, 1.0f, 2.0f, 0.5f })
+    {
+        auto living = [&] (float ph) { return bank->readLife (saw, 0.0f, 0.7f, ph, pos, 1.0f); };
+        const float dB = 20.0f * std::log10 (rmsOf (living) / rmsOf (plain));
+        CHECK (std::abs (dB) < 1.5f);                           // as loud
+        CHECK (distance (plain, living) > 0.05f);                // a different shape
+    }
+    CHECK (distance ([&] (float ph) { return bank->readLife (saw, 0.0f, 0.7f, ph, 2.999f, 1.0f); }, [&] (float ph) { return bank->readLife (saw, 0.0f, 0.7f, ph, 0.0f, 1.0f); }) < 0.01f);   // the ring closes
+    CHECK (distance ([&] (float ph) { return bank->readLife (saw, 0.0f, 0.7f, ph, 0.0f, 0.15f); }, plain) < distance ([&] (float ph) { return bank->readLife (saw, 0.0f, 0.7f, ph, 0.0f, 1.0f); }, plain) * 0.3f);   // level 1 is a hint of level 5
+    CHECK (distance ([&] (float ph) { return bank->read (sine, 0, 0.0f, ph); }, [&] (float ph) { return bank->readLife (sine, 0.0f, 0.0f, ph, 1.0f, 1.0f); }) > 0.01f);   // even a sine has somewhere to drift
+    {
+        // band-limited at every level, like the table: level 7 holds eight harmonics
+        juce::dsp::FFT fft (11);
+        std::vector<float> buf (4096, 0.0f);
+        for (int i = 0; i < 2048; ++i) buf[(size_t) i] = bank->readLife (saw, 7.0f, 0.7f, (float) i / 2048.0f, 1.5f, 1.0f);
+        fft.performFrequencyOnlyForwardTransform (buf.data());
+        float peak = 1.0e-9f, above = 0.0f;
+        for (int k = 1; k <= 8; ++k) peak = std::max (peak, buf[(size_t) k]);
+        for (int k = 9; k < 1024; ++k) above = std::max (above, buf[(size_t) k]);
+        CHECK (20.0f * std::log10 (above / peak + 1.0e-12f) < -60.0f);
+    }
+    // designed and imported tables carry their variants too
+    WaveSpec spec;
+    spec.frames = { std::vector<float> { 1.0f, 0.5f, 0.33f, 0.25f, 0.2f, 0.16f, 0.14f, 0.12f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f } };
+    auto designed = buildSpectralTable (spec);
+    CHECK (designed != nullptr && ! designed->life.empty());
+    if (designed != nullptr)
+        CHECK (distance ([&] (float ph) { return designed->read (0, 0.0f, ph); }, [&] (float ph) { return designed->readLife (0.0f, 0.0f, ph, 0.4f, 1.0f); }) > 0.05f);
 }
 
 static void testIdeas()

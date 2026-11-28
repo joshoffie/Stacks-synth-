@@ -207,6 +207,9 @@ public:
     bool helpTips() const;                  // the ? in the header: tips on hover
     void setHelpTips (bool);
     bool audioRunning() const               { return juce::Time::getMillisecondCounter() - lastBlockMs.load (std::memory_order_relaxed) < 400; }
+    // Life's hold on the tables' shapes right now, for the wave displays (0 when Life is Off or the audio is stopped).
+    float lifeShapeAmount() const           { return audioRunning() ? lifeShapeAmtShown.load (std::memory_order_relaxed) : 0.0f; }
+    float lifeShapePosition (int osc) const { return lifeShapePosShown[(size_t) juce::jlimit (0, kNumOscs - 1, osc)].load (std::memory_order_relaxed); }
     int synthRowsMask() const;              // which Synth sections are on show (bit per row); 0 = all
     void setSynthRowsMask (int mask);
 
@@ -353,6 +356,8 @@ private:
     Life life;                                            // the Life layer's offsets go into `params` each block
     SynthParams fxParams;                                 // base + global modulation, read by the effects
     std::array<std::atomic<float>, kNumParams> liveValues {};
+    std::atomic<float> lifeShapeAmtShown { 0.0f };
+    std::array<std::atomic<float>, kNumOscs> lifeShapePosShown {};
     std::atomic<juce::uint32> lastBlockMs { 0 };   // when audio last ran, so the UI knows the live values are fresh
     VoiceContext voiceContext;
     LfoTableBank lfoTables;

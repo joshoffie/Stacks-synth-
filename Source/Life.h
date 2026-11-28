@@ -24,12 +24,20 @@ public:
     static float levelAmount (int level) noexcept;   // how far level 1..5 reaches, 0..1 of each target's excursion
     static bool isTarget (int paramIndex) noexcept;  // one of the knobs Life moves
 
+    // The wavetables themselves: how far each oscillator's table is blended toward
+    // its Life variants (0 Off .. 1 at level 5), and where on the ring of variants
+    // each oscillator is. The position drifts at its own pace per oscillator and
+    // every note pushes it on, eased so a held note never hears a step.
+    static float shapeAmount (int level) noexcept;
+    float shapePosition (int osc) const noexcept   { return shapePos[juce::jlimit (0, kNumOscs - 1, osc)]; }
+
 private:
     struct Target { P param; float excursion; };    // excursion: fraction of the knob's range at level 5
     static constexpr int kTargets = 19;
     static const Target targets[kTargets];
     float phase[kTargets][3] {}, rate[kTargets][3] {};
     float kick[kTargets] {};
+    float shapePos[kNumOscs] {}, shapeTarget[kNumOscs] {}, shapePhase[kNumOscs] {}, shapeRate[kNumOscs] {};
     double sampleRate = 48000.0;
     juce::Random rng;
     int pendingKicks = 0;

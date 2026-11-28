@@ -189,13 +189,15 @@ void WaveDisplay::paint (juce::Graphics& g)
     // One cycle of the table at a given morph position (warp included); the
     // table the engine is designing takes the place of the real one.
     const bool designing = ! writtenSpec.isEmpty();
+    // Life reshapes the table itself: the display draws the shape the voices are reading now.
+    const float lifeAmt = processor.lifeShapeAmount(), lifePos = processor.lifeShapePosition (osc);
     auto sampleAt = [&] (float m, float phase)
     {
         const float wp = warpPhase (shownWarp, phase >= 1.0f ? 0.999f : phase, shownWarpAmt);
         float y = 0.0f;
         if (designing)             y = specSample (writtenSpec, m, wp);
-        else if (user < 0)         y = processor.builtInWavetables().read (wave, 0, m, wp);
-        else if (table != nullptr) y = table->read (0, m, wp);
+        else if (user < 0)         y = processor.builtInWavetables().readLife (wave, 0.0f, m, wp, lifePos, lifeAmt);
+        else if (table != nullptr) y = table->readLife (0.0f, m, wp, lifePos, lifeAmt);
         else                       y = std::sin (juce::MathConstants<float>::twoPi * wp);
         return warpSample (shownWarp, y, shownWarpAmt);
     };

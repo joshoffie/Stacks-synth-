@@ -5,8 +5,8 @@ namespace stacks
 {
 
 const Life::Target Life::targets[Life::kTargets] = {
-    // the wavetables themselves move most: a whisper at level 1, a long slow sweep at 5
-    { P::oscA_morph, 0.65f }, { P::oscB_morph, 0.55f }, { P::oscC_morph, 0.55f }, { P::oscA_warp_amt, 0.30f }, { P::fm_amount, 0.08f },
+    // the Morph positions drift a little; the tables' own shapes do the moving (shapeAmount, shapePosition)
+    { P::oscA_morph, 0.25f }, { P::oscB_morph, 0.20f }, { P::oscC_morph, 0.20f }, { P::oscA_warp_amt, 0.30f }, { P::fm_amount, 0.08f },
     { P::filter_cutoff, 0.30f }, { P::filter_res, 0.20f }, { P::filter_env, 0.15f },
     { P::unison_detune, 0.25f }, { P::unison_spread, 0.30f },
     { P::lfo1_rate, 0.25f }, { P::lfo2_rate, 0.20f },
@@ -18,6 +18,12 @@ bool Life::isTarget (int paramIndex) noexcept
 {
     for (const auto& t : targets) if ((int) t.param == paramIndex) return true;
     return false;
+}
+
+float Life::shapeAmount (int level) noexcept
+{
+    static const float amounts[kLevels + 1] = { 0.0f, 0.15f, 0.3f, 0.5f, 0.75f, 1.0f };
+    return amounts[juce::jlimit (0, kLevels, level)];
 }
 
 float Life::levelAmount (int level) noexcept
@@ -35,6 +41,12 @@ Life::Life() : rng ((juce::int64) juce::Time::getHighResolutionTicks())
             phase[t][k] = rng.nextFloat();
             rate[t][k] = 0.01f + 0.07f * rng.nextFloat();
         }
+    for (int o = 0; o < kNumOscs; ++o)
+    {
+        shapeTarget[o] = shapePos[o] = 3.0f * rng.nextFloat();   // each oscillator somewhere of its own on the ring
+        shapePhase[o] = rng.nextFloat();
+        shapeRate[o] = 0.03f + 0.05f * rng.nextFloat();
+    }
 }
 
 void Life::prepare (double sr)
@@ -69,6 +81,21 @@ void Life::apply (SynthParams& p, int level, int numSamples) noexcept
         --pendingKicks;
         for (int t = 0; t < kTargets; ++t)
             kick[t] = juce::jlimit (-1.0f, 1.0f, kick[t] + 0.5f * (rng.nextFloat() * 2.0f - 1.0f));
+        for (int o = 0; o < kNumOscs; ++o)   // every note moves the tables on: a little at 1, a third of the way to the next shape at 5
+            shapeTarget[o] += (0.06f + 0.06f * (float) level) * (0.4f + 0.6f * rng.nextFloat()) * (rng.nextFloat() < 0.75f ? 1.0f : -1.0f);
+    }
+
+    // The tables' shapes: a slow drift whose pace breathes, faster at higher levels
+    // (a full turn of the ring takes four minutes at 1 and under one at 5), eased
+    // toward so the push a note gives arrives over a quarter of a second.
+    for (int o = 0; o < kNumOscs; ++o)
+    {
+        shapePhase[o] += shapeRate[o] * dt;
+        if (shapePhase[o] >= 1.0f) shapePhase[o] -= 1.0f;
+        const float pace = (0.006f + 0.012f * (float) level) * (1.0f + 0.6f * std::sin (shapePhase[o] * juce::MathConstants<float>::twoPi));
+        shapeTarget[o] += pace * dt;
+        shapePos[o] += (shapeTarget[o] - shapePos[o]) * (1.0f - std::exp (-dt / 0.25f));
+        if (shapeTarget[o] > 300.0f) { shapeTarget[o] -= 300.0f; shapePos[o] -= 300.0f; }   // a multiple of the ring: nothing jumps
     }
 
     for (int t = 0; t < kTargets; ++t)

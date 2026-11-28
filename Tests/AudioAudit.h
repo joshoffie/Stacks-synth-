@@ -28,6 +28,14 @@ int levelPatches (const juce::StringArray& args);
 // own slope (0.03). Printed and checked by the engine tests.
 float stealJumpRatio();
 
+// A held note with Life reshaping its table at full amount while the position
+// moves as fast as it does at level 5 under fast playing. Returns the largest
+// sample-to-sample jump as a fraction of the peak (a click reads near 1) and,
+// through the references, the level against the same note without Life (dB)
+// and how much the harmonics move (the mean change of harmonics 2 to 16
+// between windows half a second apart, in dB).
+float lifeJumpRatio (const char* table, float& levelDb, float& harmonicMoveDb);
+
 // Oscillator A alone at C7 with the given warp and amount (the audit's alias
 // measure): energy between the harmonics against the harmonics, in dB.
 float warpAliasDb (int warp, float amount, const char* table);

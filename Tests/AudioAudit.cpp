@@ -103,6 +103,9 @@ namespace
             return out;
         }
 
+        // Life's hold on the tables for the renders that follow: the amount, and how fast the position moves (ring units a second).
+        void setLife (float amount, float unitsPerSecond) { lifeAmt = amount; lifeSpeed = unitsPerSecond; }
+
         // Any sequence of note-ons and note-offs, (sample, note) pairs, rendered for `totalSeconds`.
         juce::AudioBuffer<float> renderEvents (const std::vector<std::pair<int, int>>& ons, const std::vector<std::pair<int, int>>& offs, double totalSeconds)
         {
@@ -130,6 +133,8 @@ namespace
         {
             const int n = buffer.getNumSamples();
             ctx.bpm = 120.0;
+            ctx.lifeShapeAmt = lifeAmt;
+            for (int o = 0; o < kNumOscs; ++o) ctx.lifeShapePos[o] += lifeSpeed * (float) n / (float) sampleRate;
             for (int k = 0; k < kNumLfos; ++k)
             {
                 const float beats = lfoSyncBeats (params.geti (lfoSyncParam (k)));
@@ -221,6 +226,7 @@ namespace
         juce::Synthesiser synth;
         Patch patch;
         float lfoPhase[kNumLfos] {}, lfoHeld[kNumLfos] {};
+        float lifeAmt = 0.0f, lifeSpeed = 0.0f;
         juce::Random rng { 1234 };
         DistortionFx distortion; EqFx eq; CompressorFx compressor; ChorusFx chorus; DelayFx delay; ReverbFx reverb; HyperFx hyper; TapeFx tape;
     };
@@ -442,6 +448,68 @@ float stealJumpRatio()
     const float* x = b.getReadPointer (0);
     for (int i = 1; i < b.getNumSamples(); ++i) { peak = juce::jmax (peak, std::abs (x[i])); jump = juce::jmax (jump, std::abs (x[i] - x[i - 1])); }
     return peak > 0.0f ? jump / peak : 0.0f;
+}
+
+float lifeJumpRatio (const char* table, float& levelDb, float& centroidSwing)
+{
+    const double sr = 48000.0;
+    OfflineSynth synth (sr, 256);
+    Patch p;
+    p.set (P::oscA_wave, (float) juce::jmax (0, waveNames().indexOf (table))); p.set (P::oscA_morph, 0.6f); p.set (P::oscA_level, 0.8f);
+    p.set (P::oscB_level, 0.0f); p.set (P::sub_level, 0.0f); p.set (P::noise_level, 0.0f); p.set (P::fm_amount, 0.0f);
+    p.set (P::filter_type, 0.0f); p.set (P::filter_cutoff, 20000.0f); p.set (P::filter_res, 0.0f); p.set (P::filter_env, 0.0f); p.set (P::filter_keytrack, 0.0f);
+    p.set (P::aenv_attack, 0.005f); p.set (P::aenv_decay, 1.0f); p.set (P::aenv_sustain, 1.0f); p.set (P::aenv_release, 0.1f);
+    p.set (P::unison_voices, 1.0f); p.set (P::char_drift, 0.0f); p.set (P::char_sat, 0.0f); p.set (P::char_env_var, 0.0f);
+    p.set (P::reverb_mix, 0.0f); p.set (P::chorus_mix, 0.0f); p.set (P::delay_mix, 0.0f); p.set (P::master_gain, 0.0f);
+    for (int i = 0; i < kNumModSlots; ++i) p.set (modSourceParam (i), 0.0f);
+    auto rmsOf = [] (const juce::AudioBuffer<float>& b, int from, int n) { double sq = 0.0; for (int i = from; i < from + n; ++i) sq += (double) b.getSample (0, i) * b.getSample (0, i); return (float) std::sqrt (sq / n); };
+
+    synth.setLife (0.0f, 0.0f);
+    synth.load (p);
+    const auto plain = synth.render (48, 0.8f, 6.0, 6.0, false);
+    synth.setLife (1.0f, 0.35f);   // level 5 under fast playing
+    synth.load (p);
+    const auto living = synth.render (48, 0.8f, 6.0, 6.0, false);
+    synth.setLife (0.0f, 0.0f);
+
+    const int from = (int) (0.5 * sr), n = (int) (5.0 * sr);
+    levelDb = db (rmsOf (living, from, n) / juce::jmax (1.0e-9f, rmsOf (plain, from, n)));
+    // how much the harmonics move: each of harmonics 2..16 in windows half a second apart, the mean change in dB
+    constexpr int order = 13, size = 1 << order;
+    juce::dsp::FFT fft (order);
+    juce::dsp::WindowingFunction<float> hann ((size_t) size, juce::dsp::WindowingFunction<float>::hann);
+    const double f0 = 440.0 * std::exp2 ((48 - 69) / 12.0);
+    std::vector<float> last;
+    double change = 0.0; int counted = 0;
+    for (int w = 0; w < 9; ++w)
+    {
+        std::vector<float> buf ((size_t) size * 2, 0.0f);
+        for (int i = 0; i < size; ++i) buf[(size_t) i] = living.getSample (0, from + w * (int) (0.5 * sr) + i);
+        hann.multiplyWithWindowingTable (buf.data(), (size_t) size);
+        fft.performFrequencyOnlyForwardTransform (buf.data());
+        std::vector<float> harmonics;
+        for (int k = 2; k <= 16; ++k)
+        {
+            const int bin = (int) std::lround (k * f0 * size / sr);
+            float m = 0.0f;
+            for (int b = bin - 2; b <= bin + 2; ++b) m = juce::jmax (m, buf[(size_t) b]);
+            harmonics.push_back (db (m));
+        }
+        if (! last.empty())
+            for (size_t k = 0; k < harmonics.size(); ++k)
+                if (harmonics[k] > -70.0f || last[k] > -70.0f) { change += std::abs (juce::jmax (-70.0f, harmonics[k]) - juce::jmax (-70.0f, last[k])); ++counted; }
+        last = harmonics;
+    }
+    centroidSwing = counted > 0 ? (float) (change / counted) : 0.0f;
+    // clicks: the largest jump beyond what the plain note has anyway
+    float peak = 0.0f, jump = 0.0f, plainJump = 0.0f;
+    for (int i = from + 1; i < from + n; ++i)
+    {
+        peak = juce::jmax (peak, std::abs (living.getSample (0, i)));
+        jump = juce::jmax (jump, std::abs (living.getSample (0, i) - living.getSample (0, i - 1)));
+        plainJump = juce::jmax (plainJump, std::abs (plain.getSample (0, i) - plain.getSample (0, i - 1)));
+    }
+    return peak > 0.0f ? juce::jmax (0.0f, jump - plainJump) / peak : 0.0f;
 }
 
 float warpAliasDb (int warp, float amount, const char* table)
