@@ -192,14 +192,18 @@ no tall peaks for a saturator to squash; and each note is corrected for what its
 own low-pass lets through (`Tables::lifeLevel`). The knobs travel with the
 tables: each destination is also a setting of the knobs Life moves (the cutoff
 opened by up to an octave and a half and hardly ever closed, resonance, the
-Morphs, width, a little of the effects), reached while the table crosses over.
+Morphs, width, a little chorus), reached while the table crosses over. The
+delay and the reverb are not Life's to touch: their mixes stay where the sound
+has them. (A held note is a steady tone, and a reverb adds to it differently in
+each ear at each pitch, by up to 4 dB on one note of a soft pad: moving its mix
+moved the sound from ear to ear.)
 The speed of LFO 1 and 2 is no part of the journey: it only wobbles, by a tenth
 at most at level 5 and the same wherever the Rate knob is set, so an LFO is
 alive and never changes tempo.
 
 What Life is changing is always plain to see, in one colour used for nothing
 else (`colours::life`, a spring green; the Life button is lit in it): each of
-the nineteen knobs it moves has its name in green and a green dot on its ring
+the seventeen knobs it moves has its name in green and a green dot on its ring
 where the engine has it now, the knob itself staying where it was set; the
 wave display of every table it is reshaping is marked LIFE and glows green;
 and the LFO 1 and LFO 2 tabs carry a green dot, so an LFO on a tab that is not
@@ -232,7 +236,9 @@ from there.
 --freeze-check` runs it in the real plug-in, `--life-probe` and
 `--life-harmonics` play any patch file with Life on and print how loud it stays
 and where each harmonic goes, `--life-knobs` where each knob went and how fast
-LFO 1 and 2 really ran; `--marker-check` checks on the pixels of the real
+LFO 1 and 2 really ran, `--life-ears` how far the sound leans to one ear with
+Life on and with each effect taken out, `--reverb-ears` the reverb's level in
+each ear note by note; `--marker-check` checks on the pixels of the real
 editor that everything Life moves is drawn in green and nothing else is, and
 `--wave-motion` measures how smoothly a wave display moves and what it costs.)
 

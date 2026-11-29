@@ -26,7 +26,7 @@ public:
     void apply (SynthParams&, int level, int numSamples, bool held = false) noexcept;
 
     static constexpr int kLevels = 5;
-    static constexpr int kTargets = 19;
+    static constexpr int kTargets = 17;
     static float levelAmount (int level) noexcept;   // how far level 1..5 reaches, 0..1 of each target's excursion
     static float journeyAmount (int level) noexcept; // how far level 1..5 lets the knobs travel with the tables, 0..1 of each target's journey
     static bool isTarget (int paramIndex) noexcept;  // one of the knobs Life moves

@@ -1850,6 +1850,24 @@ static void testLife()
         CHECK (std::log2 (hiHome / loHome) < 0.85f && std::log2 (hi1 / lo1) < 0.5f);
     }
 
+    // The delay and the reverb are not Life's to touch: wandering or far into a journey, played hard, their
+    // mixes stay exactly where the sound has them.
+    {
+        Life l (3);
+        l.prepare (48000.0);
+        bool untouched = true;
+        for (int block = 0; block < 20000; ++block)
+        {
+            SynthParams q = base;
+            q.v[(int) P::delay_mix] = 0.2f; q.v[(int) P::reverb_mix] = 0.3f;
+            if (block % 9 == 0) l.noteOn();
+            l.setJourney (block >= 10000, 5000.0 + 0.1 * block, 200.0);
+            l.apply (q, 5, 512);
+            untouched = untouched && q.v[(int) P::delay_mix] == 0.2f && q.v[(int) P::reverb_mix] == 0.3f;
+        }
+        CHECK (untouched && ! Life::isTarget ((int) P::delay_mix) && ! Life::isTarget ((int) P::reverb_mix));
+    }
+
     // An LFO's speed is no part of the journey. At level 5, far from home and played hard for ten minutes, an
     // LFO stays within a tenth of its speed wherever its knob is set, slow or fast, and it does wobble.
     {

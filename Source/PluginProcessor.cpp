@@ -1413,10 +1413,16 @@ StacksAudioProcessor::LifeHold StacksAudioProcessor::parseLifeHold (const juce::
         h.key[o] = juce::jlimit (LifeShapes::kFirstKey, 0xfff00000u, h.key[o]);   // room for the keyframes after it
         h.home[o] = home < 0 ? h.key[o] : (uint32_t) juce::jlimit ((juce::int64) LifeShapes::kFirstKey, (juce::int64) h.key[o], home);   // an older hold says nothing of where it set out: it is at home
     }
+    // A hold made while Life still moved the delay and reverb mixes has nineteen knobs: those two (the
+    // fourteenth and fifteenth) are left out, and the sound comes back with its own delay and reverb.
     const auto knobs = parsed["knobs"];
+    const bool nineteen = knobs.isArray() && knobs.size() == 19;
     for (int k = 0; k < Life::kTargets; ++k)
-        if (knobs.isArray() && k < knobs.size())
-            h.offset[k] = juce::jlimit (-1.0f, 1.0f, (float) (double) knobs[k]);
+    {
+        const int from = nineteen && k >= 13 ? k + 2 : k;
+        if (knobs.isArray() && from < knobs.size())
+            h.offset[k] = juce::jlimit (-1.0f, 1.0f, (float) (double) knobs[from]);
+    }
     return h;
 }
 

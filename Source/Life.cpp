@@ -11,6 +11,9 @@ namespace stacks
 // survives it: the cutoff opens by up to an octave and a half and hardly closes, an
 // attack never grows long, and nothing that sets how loud a sound is goes down far. Warmth and drive
 // stay near the preset's: a saturator squashes a wave with taller peaks, and the travelling tables have them.
+// The delay and the reverb are not Life's to touch: their mixes stay exactly where the sound has them. (A held note is
+// a steady tone, and a reverb adds to it differently in each ear at each pitch: moving its mix moved the sound from
+// ear to ear.)
 // The LFOs' speed is no part of the journey at all: it only wobbles, by a tenth at most (0.1375 of an octave),
 // so an LFO is alive and never changes tempo.
 const Life::Target Life::targets[Life::kTargets] = {
@@ -19,7 +22,7 @@ const Life::Target Life::targets[Life::kTargets] = {
     { P::filter_cutoff, 0.04f, -0.01f, 0.15f }, { P::filter_res, 0.08f, -0.15f, 0.30f }, { P::filter_env, 0.06f, -0.15f, 0.25f },
     { P::unison_detune, 0.20f, -0.20f, 0.35f }, { P::unison_spread, 0.25f, -0.30f, 0.30f },
     { P::lfo1_rate, 0.1375f, 0.0f, 0.0f, true }, { P::lfo2_rate, 0.1375f, 0.0f, 0.0f, true },
-    { P::chorus_mix, 0.10f, -0.10f, 0.15f }, { P::delay_mix, 0.08f, -0.08f, 0.12f }, { P::reverb_mix, 0.08f, -0.08f, 0.12f },
+    { P::chorus_mix, 0.10f, -0.10f, 0.15f },
     { P::dist_drive, 0.04f, 0.0f, 0.05f }, { P::char_sat, 0.05f, -0.03f, 0.05f },
     { P::aenv_attack, 0.04f, -0.05f, 0.03f }, { P::aenv_release, 0.08f, -0.10f, 0.20f },
 };

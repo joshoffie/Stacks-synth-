@@ -501,6 +501,23 @@ namespace
         const auto patch = a->currentPatch();
         const auto json = patch.toJson();
         check (json.contains ("\"lifeHold\""), "a saved patch carries the hold");
+        {
+            // A hold from before Life left the delay and the reverb alone carries nineteen knobs, those two among them.
+            Patch older;
+            older.set (P::life, 5.0f);
+            older.set (P::oscA_wave, (float) sawIndex);
+            older.set (P::reverb_mix, 0.2f); older.set (P::delay_mix, 0.1f);
+            older.lifeHold = R"({"shapes":[[40,41,0.5,8],[40,41,0.5,8],[40,41,0.5,8]],"knobs":[0,0,0,0,0,0,0,0,0,0,0,0,0,0.3,0.4,0.03,0,0,0.1]})";
+            auto d = make();
+            d->applyPatch (older);
+            run (*d, 300);
+            auto at = [&] (P param) { const auto& r = paramRange ((int) param); return r.convertTo0to1 (juce::jlimit (r.start, r.end, d->liveValue ((int) param))); };
+            auto own = [&] (P param) { const auto& r = paramRange ((int) param); return r.convertTo0to1 (older.get (param)); };
+            check (d->lifeFrozen() && std::abs (d->liveValue ((int) P::reverb_mix) - 0.2f) < 1.0e-6f && std::abs (d->liveValue ((int) P::delay_mix) - 0.1f) < 1.0e-6f,
+                   "an older hold loads with the sound's own delay and reverb, whatever it held them at");
+            check (std::abs (at (P::dist_drive) - own (P::dist_drive) - 0.03f) < 1.0e-4f && std::abs (at (P::aenv_release) - own (P::aenv_release) - 0.1f) < 1.0e-4f,
+                   "and every other knob where it held it (drive, release)");
+        }
         auto c = make();
         if (auto loaded = Patch::fromJson (json)) c->applyPatch (*loaded);
         run (*c, 300);
@@ -870,6 +887,142 @@ static int lifeKnobs (const juce::File& file, int level, int seconds)
     return 0;
 }
 
+// Whether Life leaves the two ears alike. Plays a patch with Life on and prints, second by second, how
+// much louder the right ear is than the left, with every effect in and with the reverb, the delay or
+// the chorus taken out in turn (the same journey every time): a balance that swings with an effect in
+// and not with it out is that effect's doing.
+//   StacksUiKit --life-ears <patch.json> [level 5] [seconds 120]
+static int lifeEars (const juce::File& file, int level, int seconds)
+{
+    using namespace stacks;
+    if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        return 2;
+    }
+    const auto patch = file.existsAsFile() ? Patch::fromJson (file.loadFileAsString()) : std::optional<Patch>();
+    const double sr = 48000.0;
+    const int block = 512, blocksPerSecond = (int) (sr / block);
+    struct Ears { std::vector<float> left, right, reverb, delay, chorus; };
+    auto play = [&] (int lifeLevel, int without)   // without: the effect to leave out (-1: none)
+    {
+        auto p = std::make_unique<StacksAudioProcessor>();
+        p->setNonRealtime (true);
+        p->prepareToPlay (sr, block);
+        p->seedLife (juce::SystemStats::getEnvironmentVariable ("STACKS_LIFE_SEED", "4242").getLargeIntValue());
+        if (patch) p->applyPatch (*patch);
+        auto set = [&] (P param, float real) { if (auto* q = p->apvts.getParameter (paramId (param))) q->setValueNotifyingHost (q->convertTo0to1 (real)); };
+        set (P::life, (float) lifeLevel);
+        if (without >= 0) set (fxOnParam (without), 0.0f);
+        juce::AudioBuffer<float> buffer (2, block);
+        const int chord[3] = { 48, 55, 64 };
+        Ears e;
+        for (int s = 0; s < seconds; ++s)
+        {
+            double l = 0.0, r = 0.0;
+            for (int b = 0; b < blocksPerSecond; ++b)
+            {
+                juce::MidiBuffer midi;
+                const int at = s * blocksPerSecond + b, bar = 4 * blocksPerSecond;   // a chord every four seconds, held three and a half
+                if (at % bar == 0) for (int n : chord) midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+                if (at % bar == bar - blocksPerSecond / 2) for (int n : chord) midi.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+                buffer.clear();
+                p->processBlock (buffer, midi);
+                for (int i = 0; i < block; ++i) { const double x = buffer.getSample (0, i), y = buffer.getSample (1, i); l += x * x; r += y * y; }
+            }
+            e.left.push_back ((float) (10.0 * std::log10 (l / sr + 1.0e-12))); e.right.push_back ((float) (10.0 * std::log10 (r / sr + 1.0e-12)));
+            e.reverb.push_back (p->liveValue ((int) P::reverb_mix)); e.delay.push_back (p->liveValue ((int) P::delay_mix)); e.chorus.push_back (p->liveValue ((int) P::chorus_mix));
+        }
+        return e;
+    };
+    auto swing = [] (const Ears& e, float& lowest, float& highest, int& worstAt)
+    {
+        lowest = 1.0e9f; highest = -1.0e9f; worstAt = 0; float worst = 0.0f;
+        for (size_t s = 0; s < e.left.size(); ++s)
+        {
+            if (e.left[s] < -70.0f && e.right[s] < -70.0f) continue;   // silence has no balance
+            const float d = e.right[s] - e.left[s];
+            lowest = juce::jmin (lowest, d); highest = juce::jmax (highest, d);
+            if (std::abs (d) > worst) { worst = std::abs (d); worstAt = (int) s; }
+        }
+    };
+    std::printf ("%s, %d seconds; right ear minus left ear, dB, the second it leans furthest\n", patch ? file.getFileName().toRawUTF8() : "a new sound", seconds);
+    const char* names[] = { "Life off, every effect", "Life on, every effect", "Life on, no reverb", "Life on, no delay", "Life on, no chorus" };
+    const int lifeOf[] = { 0, level, level, level, level }, without[] = { -1, -1, 6, 5, 2 };
+    Ears all;
+    for (int c = 0; c < 5; ++c)
+    {
+        const auto e = play (lifeOf[c], without[c]);
+        if (c == 1) all = e;
+        float lo = 0.0f, hi = 0.0f; int at = 0;
+        swing (e, lo, hi, at);
+        std::printf ("  %-24s  %+6.2f to %+6.2f   (second %3d: left %6.1f dB, right %6.1f dB; reverb mix %.3f, delay mix %.3f, chorus mix %.3f)\n",
+                     names[c], (double) lo, (double) hi, at, (double) e.left[(size_t) at], (double) e.right[(size_t) at],
+                     (double) e.reverb[(size_t) at], (double) e.delay[(size_t) at], (double) e.chorus[(size_t) at]);
+    }
+    if (juce::SystemStats::getEnvironmentVariable ("STACKS_EARS_SERIES", {}).isNotEmpty())
+        for (size_t s = 0; s < all.left.size(); ++s)
+            std::printf ("    %3d  L %6.1f  R %6.1f  R-L %+5.2f  reverb %.3f  delay %.3f  chorus %.3f\n", (int) s, (double) all.left[s], (double) all.right[s],
+                         (double) (all.right[s] - all.left[s]), (double) all.reverb[s], (double) all.delay[s], (double) all.chorus[s]);
+    return 0;
+}
+
+// The reverb on its own in each ear, Life off: one held note at a time, the output with the reverb
+// minus the output without it. A reverb's two outputs are meant to differ in detail and match in level.
+//   StacksUiKit --reverb-ears [patch.json]
+static int reverbEars (const juce::File& file)
+{
+    using namespace stacks;
+    if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        return 2;
+    }
+    const auto patch = file.existsAsFile() ? Patch::fromJson (file.loadFileAsString()) : std::optional<Patch>();
+    const double sr = 48000.0;
+    const int block = 512;
+    auto render = [&] (int note, bool reverb, std::vector<float>& left, std::vector<float>& right)
+    {
+        auto p = std::make_unique<StacksAudioProcessor>();
+        p->setNonRealtime (true);
+        p->prepareToPlay (sr, block);
+        if (patch) p->applyPatch (*patch);
+        auto set = [&] (P param, float real) { if (auto* q = p->apvts.getParameter (paramId (param))) q->setValueNotifyingHost (q->convertTo0to1 (real)); };
+        set (P::life, 0.0f);
+        set (fxOnParam (7), 0.0f);   // nothing after the reverb that would answer to it
+        if (! reverb) set (fxOnParam (6), 0.0f);
+        juce::AudioBuffer<float> buffer (2, block);
+        left.clear(); right.clear();
+        for (int b = 0; b < (int) (6.0 * sr / block); ++b)
+        {
+            juce::MidiBuffer midi;
+            if (b == 0) midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+            buffer.clear();
+            p->processBlock (buffer, midi);
+            for (int i = 0; i < block; ++i) { left.push_back (buffer.getSample (0, i)); right.push_back (buffer.getSample (1, i)); }
+        }
+    };
+    std::printf ("%s; a held note, seconds 3 to 6; dB\n  note   dry      wet left  wet right  right-left |  whole left  whole right  right-left\n", patch ? file.getFileName().toRawUTF8() : "a new sound");
+    double sumL = 0.0, sumR = 0.0; float widest = 0.0f;
+    for (int note = 36; note <= 84; note += 4)
+    {
+        std::vector<float> l1, r1, l0, r0;
+        render (note, true, l1, r1);
+        render (note, false, l0, r0);
+        double wl = 0.0, wr = 0.0, d = 0.0, al = 0.0, ar = 0.0; int n = 0;
+        for (size_t i = (size_t) (3.0 * sr); i < l1.size(); ++i, ++n)
+        {
+            wl += (double) (l1[i] - l0[i]) * (l1[i] - l0[i]); wr += (double) (r1[i] - r0[i]) * (r1[i] - r0[i]);
+            d += 0.5 * ((double) l0[i] * l0[i] + (double) r0[i] * r0[i]); al += (double) l1[i] * l1[i]; ar += (double) r1[i] * r1[i];
+        }
+        auto db = [n] (double x) { return 10.0 * std::log10 (x / (double) juce::jmax (1, n) + 1.0e-14); };
+        std::printf ("  %3d  %6.1f   %7.1f   %7.1f    %+6.2f    |  %7.1f     %7.1f     %+6.2f\n", note, db (d), db (wl), db (wr), db (wr) - db (wl), db (al), db (ar), db (ar) - db (al));
+        sumL += wl; sumR += wr; widest = juce::jmax (widest, (float) std::abs (db (ar) - db (al)));
+    }
+    std::printf ("  over all the notes the reverb's right output is %+.2f dB against its left; the whole sound leans by up to %.2f dB on one note\n", 10.0 * std::log10 (sumR / sumL), (double) widest);
+    return 0;
+}
+
 // What Life is changing has to be plain to see, and only that. With Life on: every knob it moves
 // wears Life's green (its name, and a dot where the engine has it now) whether or not the knob has a
 // modulation ring, in the main panel and on the LFO tabs; the wave displays wear Life's mark; nothing
@@ -978,7 +1131,14 @@ static int markerCheck (const juce::File& pictures)
     std::printf ("       Life at 5: %d knobs on the screen are Life's, %d of them drawn in green; %d other knobs show green\n", marked, drawn, strays);
     if (! missing.isEmpty()) std::printf ("       not drawn: %s\n", missing.joinIntoString (", ").toRawUTF8());
     if (! stray.isEmpty()) std::printf ("       green where Life moves nothing: %s\n", stray.joinIntoString (", ").toRawUTF8());
-    check (marked == 18, "the screen shows 18 of the 19 knobs Life moves (LFO 2's Rate is on its own tab)");
+    check (marked == 16, "the screen shows 16 of the 17 knobs Life moves (LFO 2's Rate is on its own tab)");
+    {
+        bool effectsLeftAlone = true;
+        for (auto* k : knobs)
+            if (k->parameterIndex() == (int) P::delay_mix || k->parameterIndex() == (int) P::reverb_mix)
+                effectsLeftAlone = effectsLeftAlone && lifePixels (on, inPicture (*k)) == 0;   // (a macro's ring may still show its own white marker there)
+        check (effectsLeftAlone && ! Life::isTarget ((int) P::delay_mix) && ! Life::isTarget ((int) P::reverb_mix), "Delay Mix and Reverb Mix are not Life's: no green on them");
+    }
     check (unmarkedTargets == 0, "every one of them is drawn in Life's green: its name and the dot where the engine has it");
     check (ringless >= 12, "a knob with no modulation ring (Resonance) is drawn too: that was the one that never showed");
     check (strays == 0, "no knob Life leaves alone shows any green");
@@ -1284,6 +1444,8 @@ int main (int argc, char** argv)
                      "       StacksUiKit --marker-check [folder for pictures] (everything Life is moving is drawn in Life's green, and nothing else; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --wave-motion [patch.json] [level] [seconds]                     (how smoothly a wave display follows a table Life is reshaping; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-knobs <patch.json> [level] [seconds]                      (where Life takes each of its knobs, and how fast LFO 1 and 2 really ran; needs CFFIXED_USER_HOME too)\n"
+                     "       StacksUiKit --life-ears <patch.json> [level] [seconds]                       (how far the sound leans to one ear with Life on, with each effect taken out in turn; needs CFFIXED_USER_HOME too)\n"
+                     "       StacksUiKit --reverb-ears <patch.json>                                       (the reverb's level in each ear, a held note at a time; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-probe <patch.json> [level] [seconds] [freeze at second]   (how loud and bright a patch stays with Life on; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-harmonics <patch.json> [level] [seconds] [note]           (where Life takes each harmonic of a held note; needs CFFIXED_USER_HOME too)\n");
         return 2;
@@ -1305,6 +1467,11 @@ int main (int argc, char** argv)
     if (juce::String (argv[1]) == "--wave-motion")
         return waveMotion (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File(), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
                            argc > 4 ? juce::String (argv[4]).getIntValue() : 60);
+    if (juce::String (argv[1]) == "--reverb-ears" && argc > 2)
+        return reverbEars (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
+    if (juce::String (argv[1]) == "--life-ears" && argc > 2)
+        return lifeEars (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
+                         argc > 4 ? juce::String (argv[4]).getIntValue() : 120);
     if (juce::String (argv[1]) == "--life-knobs" && argc > 2)
         return lifeKnobs (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
                           argc > 4 ? juce::String (argv[4]).getIntValue() : 180);
