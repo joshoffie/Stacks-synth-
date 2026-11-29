@@ -1,11 +1,11 @@
-# Taste: how a copy of Stacks learns its player
+# Taste: how a copy of Cuttlefish learns its player
 
 Every player rates sounds with the number keys while a sound plays: 1 trash,
 2 meh, 3 fine, 4 good, 5 whoa. The pill in the header counts the ratings and
 flashes the verdict. From those ratings the copy builds a *taste profile*,
 and every new sound it generates, on a Home tile, in the Lab, grown from a
 favourite, answers to it. Profiles are personal: they live in the player's
-library folder (`~/Music/Stacks Patches/Taste`), nothing is shared or
+library folder (`~/Music/Cuttlefish Patches/Taste`), nothing is shared or
 exported, and Settings has **Start over: forget my ratings**.
 
 ## What the profile is allowed to do

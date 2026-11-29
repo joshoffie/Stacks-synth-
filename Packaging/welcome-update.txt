@@ -1,7 +1,9 @@
-This updates Stacks to a newer build.
+This updates Cuttlefish to a newer build. Cuttlefish is the new name of Stacks: if you have Stacks, this replaces it.
 
-It replaces the Audio Unit, the VST3 and the Stacks app. Your saved presets and settings stay as they are, and the sound engine data installed earlier is reused.
+Projects made with Stacks open with Cuttlefish. Your presets, ratings and settings carry over: the first time Cuttlefish runs, the folder Music/Stacks Patches becomes Music/Cuttlefish Patches.
 
-If Stacks has never been installed on this Mac, use the full installer instead: this update does not include the sound engine data.
+It replaces the Audio Unit, the VST3 and the Cuttlefish app. Your saved presets and settings stay as they are, and the sound engine data installed earlier is reused.
+
+If Cuttlefish has never been installed on this Mac, use the full installer instead: this update does not include the sound engine data.
 
 After installing, restart your DAW (Logic Pro: Plug-in Manager, then Reset & Rescan Selection).

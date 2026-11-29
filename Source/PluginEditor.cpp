@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Product.h"
 #include "Skin.h"
 
 namespace stacks
@@ -20,7 +21,7 @@ namespace
     public:
         explicit TuningBadge (StacksAudioProcessor& p) : processor (p)
         {
-            setTooltip ("While a sound plays, press 1 (trash) to 5 (whoa); 3 is fine. Your ratings steer the sounds Stacks makes for you. Click to rate with the mouse, to see what it has learned, or to start over.");
+            setTooltip ("While a sound plays, press 1 (trash) to 5 (whoa); 3 is fine. Your ratings steer the sounds Cuttlefish makes for you. Click to rate with the mouse, to see what it has learned, or to start over.");
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
             startTimerHz (10);
         }
@@ -78,7 +79,7 @@ namespace
             juce::NativeMessageBox::showAsync (juce::MessageBoxOptions()
                                                    .withIconType (juce::MessageBoxIconType::QuestionIcon)
                                                    .withTitle ("Forget your ratings?")
-                                                   .withMessage ("Stacks goes back to generating as it did on the first day. Your ratings move to a Forgotten folder in your library, so nothing is lost.")
+                                                   .withMessage ("Cuttlefish goes back to generating as it did on the first day. Your ratings move to a Forgotten folder in your library, so nothing is lost.")
                                                    .withButton ("Forget")
                                                    .withButton ("Keep")
                                                    .withAssociatedComponent (this),
@@ -259,7 +260,7 @@ void StacksAudioProcessorEditor::maybeStartTour()
     if (showingHome && ! homeView.showingResults() && ! synthProcessor.tourSeen ("home"))
     {
         screen = "home";
-        steps = { { in (homeView, homeView.tourArea ("tiles")), "Pick a kind of sound. Stacks makes five new ones just for you." },
+        steps = { { in (homeView, homeView.tourArea ("tiles")), "Pick a kind of sound. Cuttlefish makes five new ones just for you." },
                   { whole (keyboard), "Play notes here, or use your own MIDI keyboard." },
                   { whole (modeButton), "Synth opens every knob. Home always brings you back here." },
                   { [this] { return undoButton.getBounds().getUnion (redoButton.getBounds()); }, "Undo and redo any change." },
@@ -276,7 +277,7 @@ void StacksAudioProcessorEditor::maybeStartTour()
                   { in (homeView, homeView.tourArea ("save")), "Save preset keeps the sound in your library." },
                   { in (homeView, homeView.tourArea ("open")), "Open the synth to change every detail." } };
         if (tuningBadge != nullptr)
-            steps.push_back ({ whole (*tuningBadge), "Press 1 (trash) to 5 (whoa) while a sound plays. Your ratings steer the sounds Stacks makes for you; the pill tells you what it has learned." });
+            steps.push_back ({ whole (*tuningBadge), "Press 1 (trash) to 5 (whoa) while a sound plays. Your ratings steer the sounds Cuttlefish makes for you; the pill tells you what it has learned." });
     }
     else if (! showingHome && ! synthProcessor.tourSeen ("synth"))
     {
@@ -360,11 +361,13 @@ void StacksAudioProcessorEditor::paint (juce::Graphics& g)
     // Header: the wordmark, and a hairline under the whole strip.
     auto h = headerBounds;
     g.setColour (colours::text);
-    g.setFont (StacksLookAndFeel::font (17.0f, true).withExtraKerningFactor (0.22f));
-    auto logo = h.removeFromLeft (112).withTrimmedLeft (10);
-    g.drawText ("STACKS", logo, juce::Justification::centredLeft);
+    const auto wordmarkFont = StacksLookAndFeel::font (17.0f, true).withExtraKerningFactor (0.22f);
+    g.setFont (wordmarkFont);
+    auto logo = h.removeFromLeft (kWordmarkWidth).withTrimmedLeft (10);
+    const juce::String wordmark = juce::String (product::name).toUpperCase();
+    g.drawText (wordmark, logo, juce::Justification::centredLeft);
     g.setColour (colours::accent);
-    g.fillEllipse ((float) logo.getX() + 88.0f, (float) logo.getCentreY() - 1.5f + 4.0f, 4.0f, 4.0f);   // the dot after the name
+    g.fillEllipse ((float) logo.getX() + juce::GlyphArrangement::getStringWidth (wordmarkFont, wordmark) + 6.0f, (float) logo.getCentreY() - 1.5f + 4.0f, 4.0f, 4.0f);   // the dot after the name
     if (! skin::has ("header"))
     {
         g.setColour (juce::Colours::white.withAlpha (0.06f));
@@ -410,7 +413,7 @@ void StacksAudioProcessorEditor::resized()
     header.removeFromRight (8);
     lifeButton.setBounds (header.removeFromRight (62 + LifeSwitch::kFreezeWidth).withSizeKeepingCentre (60 + LifeSwitch::kFreezeWidth, 24));
     header.removeFromRight (10);
-    header.removeFromLeft (112);   // the wordmark, painted
+    header.removeFromLeft (kWordmarkWidth);   // the wordmark, painted
     modeButton.setBounds (header.removeFromLeft (64).withSizeKeepingCentre (62, 24));
     header.removeFromLeft (8);
     patchName.setBounds (header.removeFromLeft (juce::jmin (360, header.getWidth() / 3)).reduced (0, 8));

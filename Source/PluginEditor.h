@@ -62,6 +62,7 @@ private:
     float uiScale() const;                 // window width over the design width
     void applyStoredScale();               // size the window from the remembered scale, or fit the screen
     static constexpr int kDesignW = 1500, kDesignH = 860;
+    static constexpr int kWordmarkWidth = 172;   // room for the name in the header
     juce::Component content;               // everything lives in here at design size; the editor scales it as one picture
     bool layingOut = false;
     TourOverlay tour;

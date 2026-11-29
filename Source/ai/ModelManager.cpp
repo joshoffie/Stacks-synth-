@@ -1,12 +1,12 @@
 #include "ModelManager.h"
+#include "../Product.h"
 
 namespace stacks
 {
 
 juce::File ModelManager::appDataDirectory()
 {
-    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-               .getChildFile ("Application Support").getChildFile ("Stacks");
+    return product::appDataDirectory();
 }
 
 juce::File ModelManager::modelsDirectory()
@@ -18,8 +18,7 @@ juce::File ModelManager::modelsDirectory()
 // the user downloaded themselves (or dropped in) wins.
 juce::File ModelManager::sharedModelsDirectory()
 {
-    return juce::File::getSpecialLocation (juce::File::commonApplicationDataDirectory)
-               .getChildFile ("Application Support").getChildFile ("Stacks").getChildFile ("models");
+    return product::sharedDataDirectory().getChildFile ("models");
 }
 
 juce::File ModelManager::locateModelFile (const juce::String& fileName)
@@ -28,6 +27,8 @@ juce::File ModelManager::locateModelFile (const juce::String& fileName)
     if (mine.existsAsFile()) return mine;
     const auto shared = sharedModelsDirectory().getChildFile (fileName);
     if (shared.existsAsFile()) return shared;
+    const auto former = product::formerSharedDataDirectory().getChildFile ("models").getChildFile (fileName);   // put there by an installer of the former name
+    if (former.existsAsFile()) return former;
     return mine;   // where a download would land
 }
 

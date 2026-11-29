@@ -1,4 +1,5 @@
 #include "LlamaBackend.h"
+#include "ModelManager.h"
 
 #include <llama.h>
 #include <string>
@@ -14,12 +15,11 @@ namespace
     constexpr int kBatchTokens   = 512;
     constexpr int kMaxNewTokens  = 6000;
 
-    // ~/Library/Application Support/Stacks/llama.log: what the runtime says
+    // ~/Library/Application Support/Cuttlefish/llama.log: what the runtime says
     // about the GPU, the model and any fallbacks. Capped so it can't grow forever.
     juce::File logFile()
     {
-        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                   .getChildFile ("Application Support").getChildFile ("Stacks").getChildFile ("llama.log");
+        return ModelManager::appDataDirectory().getChildFile ("llama.log");
     }
 
     void appendLog (const juce::String& text)

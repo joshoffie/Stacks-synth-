@@ -536,7 +536,7 @@ void HomeView::paint (juce::Graphics& g)
     juce::StringArray mixNames;
     for (const auto& ref : lab.currentParents) if (auto* p = processor.patchAt (ref.first, ref.second)) mixNames.add (p->name);
     const juce::String mixText = mixNames.size() > 1 ? mixNames.joinIntoString (" + ") : juce::String();
-    const juce::String heading = preparing ? juce::String ("Getting Stacks ready")
+    const juce::String heading = preparing ? juce::String ("Getting Cuttlefish ready")
                                : stage == Stage::growing ? (mixText.isNotEmpty() ? "Growing from " + mixText : fromSeed ? "Growing from \"" + lab.seed.name + "\"" : "Growing " + category.toLowerCase() + " sounds")
                                                          : (mixText.isNotEmpty() ? "Grown from " + mixText : fromSeed ? "Grown from \"" + lab.seed.name + "\"" : "Five " + category.toLowerCase() + " sounds");
     g.drawText (heading, r.removeFromTop (34), juce::Justification::centredLeft);

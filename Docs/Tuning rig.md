@@ -7,9 +7,9 @@ is the result: guards, prompt lines and recipe weights baked into the build.
 
 ## Switch it on
 
-    touch ~/Library/Application\ Support/Stacks/tuning.on
+    touch ~/Library/Application\ Support/Cuttlefish/tuning.on
 
-Relaunch Stacks (or Logic). A small **TUNING - 0 rated** pill appears in the
+Relaunch Cuttlefish (or Logic). A small **TUNING - 0 rated** pill appears in the
 header, left of the Life switch. Delete the file to switch it off.
 
 ## A rating session
@@ -40,7 +40,7 @@ lines as 1 / 3 / 5.
 
 ## What is written
 
-`~/Library/Application Support/Stacks/ratings/<mac name>-<date>.jsonl`, one
+`~/Library/Application Support/Cuttlefish/ratings/<mac name>-<date>.jsonl`, one
 line per rating and one line (verdict 0) per sound the engine showed you,
 with the whole patch, the recipe it was written to, the grow mode and
 variation, the scale, and whether it was edited before rating. Click the pill
@@ -104,7 +104,7 @@ Two more commands act on a library rather than measure it:
 ## Where this is going
 
 Decided and built 15 Nov 2026: the rig ships. Every player rates 1 to 5 and
-their own Stacks nudges its generation toward their taste, within the same
+their own Cuttlefish nudges its generation toward their taste, within the same
 bounds as above (recipe weights with a floor and a wildcard, avoid-lines from
 their own ACT traits, never examples of liked patches), with a reset and a
 plain-words view of what it has learned. `Docs/Taste.md` describes the shipped

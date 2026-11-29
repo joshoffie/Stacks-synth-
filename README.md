@@ -1,4 +1,13 @@
-# Stacks
+# Cuttlefish
+
+*Cuttlefish was called Stacks.* A host still identifies the plug-in by the same
+codes, so projects made with Stacks open with Cuttlefish, and the first time a
+copy runs it renames the folders Stacks kept (`~/Music/Stacks Patches`,
+`~/Library/Application Support/Stacks`) to the new name with everything in them
+(`Source/Product.h`; `StacksUiKit --rename-check`). The build's own names (the
+CMake target, `StacksTests`, `StacksUiKit`, the `stacks` namespace) still carry
+the old one.
+
 
 A hybrid wavetable/FM synthesizer for Logic Pro (AU), VST3 hosts and
 standalone, with an on-board AI lab: it proposes patches, you pick what you
@@ -35,10 +44,10 @@ Every build copies the plug-in into `~/Library/Audio/Plug-Ins/Components`
 
 ## Trying it
 
-- Standalone: `build.nosync/Stacks_artefacts/Release/Standalone/Stacks.app`
+- Standalone: `build.nosync/Stacks_artefacts/Release/Standalone/Cuttlefish.app`
 - Logic Pro: Software Instrument track → Instrument slot → AU Instruments →
-  Hoffman Audio → Stacks. If it is missing, Logic Pro → Settings →
-  Plug-in Manager → select Stacks → *Reset & Rescan Selection*, or restart Logic.
+  Hoffman Audio → Cuttlefish. If it is missing, Logic Pro → Settings →
+  Plug-in Manager → select Cuttlefish → *Reset & Rescan Selection*, or restart Logic.
 
 ## The panel
 
@@ -55,7 +64,7 @@ enlarged to fill the panel:
    Bend, PWM, Mirror, Fold, Quantize; the Shape cell shows the warped wave),
    Mix (sub, noise, FM B→A). Wide rows wrap onto two lines.
 2. **SAMPLE** — a sample oscillator: click the display to load a file (wav,
-   aiff, flac, mp3; copied into `~/Music/Stacks Patches/Samples` and saved
+   aiff, flac, mp3; copied into `~/Music/Cuttlefish Patches/Samples` and saved
    with the patch). **Pitched** plays it at the note (root C3, loop or once,
    from **Start**); **Granular** sows short Hann-windowed grains around Start
    with Grain Size, Grain Rate, Spray, random pitch and stereo spread. Start is
@@ -142,7 +151,7 @@ sets its wheel and ordinary MIDI. Logic: set the track's MIDI input to MPE.
 
 **MTS-ESP.** Microtuning via the ODDSound client (`ThirdParty/MTS-ESP`): run
 any MTS-ESP master (the free MTS-ESP Mini, Scala, Surge XT as master) and every
-note in Stacks follows its scale, keys the scale leaves out stay silent. Nothing
+note in Cuttlefish follows its scale, keys the scale leaves out stay silent. Nothing
 to set up; Settings shows the connected scale.
 
 ## Growing sounds
@@ -285,7 +294,7 @@ leaf to hear it, drag it outward for wilder children, right-click it to plant
 it (it becomes the seed and a new generation grows) or to favorite it.
 Right-click the seed for fresh ideas or to favorite what you're hearing.
 The **LIST** tab is the same batch with full descriptions. Every finished
-generation is also saved under `~/Library/Application Support/Stacks/history`.
+generation is also saved under `~/Library/Application Support/Cuttlefish/history`.
 
 While a batch is being written, a progress bar above the tabs shows which patch
 the model is on, its name as soon as it is known, and how many settings it has
@@ -323,8 +332,8 @@ written so far; the Garden draws the same progress as a ring around the seed.
 - *Built-in AI* — a Qwen3 language model running **inside the plug-in**
   (llama.cpp on Metal, nothing else to install). Pick a model from the menu;
   if it isn't on the Mac yet it downloads from Hugging Face into
-  `~/Library/Application Support/Stacks/models/` (1.7B ≈ 1.8 GB, 4B ≈ 2.5 GB,
-  8B ≈ 5 GB). If the Ollama app has already pulled a Qwen3 model, Stacks lists
+  `~/Library/Application Support/Cuttlefish/models/` (1.7B ≈ 1.8 GB, 4B ≈ 2.5 GB,
+  8B ≈ 5 GB). If the Ollama app has already pulled a Qwen3 model, Cuttlefish lists
   it as "(Ollama's copy)" and uses that file directly, no second download.
   Output is grammar-constrained, so the model can only produce valid patches.
   The grammar also makes every patch state a core set of 20 settings and at
@@ -345,7 +354,7 @@ VARIATIONS** section underneath.
 
 **From audio.** The Lab's **From audio** button (or dropping an audio file on
 the Lab) works two ways. A short recording (a one-shot, a note from another
-synth, a voice) is *recreated*: Stacks measures its pitch, envelope, spectrum
+synth, a voice) is *recreated*: Cuttlefish measures its pitch, envelope, spectrum
 over time, noise, width and vibrato, loads an imitation patch at once (the
 measured spectrum becomes the Custom table) and evolves it with the model. A
 whole track (over 20 seconds) is analyzed for tempo, key, where the mix has
@@ -360,7 +369,7 @@ delay", "tape", "shimmer", "distorted", "wide", "sub bass", "portamento",
 has written the patch, so the words are honoured even when the model forgets
 them; it never lowers what the model chose.
 
-**Library**: the LIBRARY tab browses `~/Music/Stacks Patches`: your saved
+**Library**: the LIBRARY tab browses `~/Music/Cuttlefish Patches`: your saved
 presets and folders, plus a **Factory** folder: 85 presets in eight
 categories (Bass, Bell, Drone, Keys, Lead, Pad, Pluck, Texture), each with its
 own AI-designed wavetable and tags, generated by the on-board model from 48
@@ -374,10 +383,10 @@ favorite: a flag on that saved preset, which the ♥ filter shows. To grow from
 a favorite, load it and press Evolve. A patch's "..." moves it to another
 folder, edits its tags or trashes it.
 
-The engine choice is stored in `~/Library/Application Support/Stacks/`, next to
+The engine choice is stored in `~/Library/Application Support/Cuttlefish/`, next to
 `llama.log` (runtime + speed stats), `last-ai-prompt.txt`, `last-ai-reply.txt`
 and `grammar.gbnf` for prompt tuning. Patches are plain JSON (`Save…` / `Load…`,
-default folder `~/Music/Stacks Patches`).
+default folder `~/Music/Cuttlefish Patches`).
 
 ## Benchmarks
 
@@ -404,7 +413,7 @@ cmake --build build.nosync --target StacksTests && ./build.nosync/StacksTests_ar
 
 ## Theme file
 
-Drop a `theme.json` into `~/Music/Stacks Patches` and restart to recolour the
+Drop a `theme.json` into `~/Music/Cuttlefish Patches` and restart to recolour the
 UI. Any subset of these keys, hex `rrggbb` or `aarrggbb`:
 
 ```json
@@ -423,11 +432,11 @@ pick Small, Medium, Large or Fit screen in the gear menu; the size is
 remembered. On the Synth page the section names are switches: the sections on
 show share the space.
 
-`Packaging/build-installer.sh` builds `dist/Stacks-<version>.pkg`, one
+`Packaging/build-installer.sh` builds `dist/Cuttlefish-<version>.pkg`, one
 installer with the Audio Unit, the VST3, the standalone app and the sound
-engine data, plus `dist/Stacks-<version>-update.pkg`, a few MB without the
+engine data, plus `dist/Cuttlefish-<version>-update.pkg`, a few MB without the
 engine data for Macs that already have it (the 2.5 GB GGUF, installed to
-`/Library/Application Support/Stacks/models`, where the plug-in looks after the
+`/Library/Application Support/Cuttlefish/models`, where the plug-in looks after the
 user's own folder). The bundles are signed with the Developer ID Application
 certificate under the hardened runtime and the package with the Developer ID
 Installer certificate, both from the login keychain. The installer text never

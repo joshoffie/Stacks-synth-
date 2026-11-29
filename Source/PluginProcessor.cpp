@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "Product.h"
 #include <map>
 #include <functional>
 #include <algorithm>
@@ -29,18 +30,19 @@ namespace
         return x < 0.0f ? -y : y;
     }
 
-    // ~/Library/Application Support/Stacks/Stacks.settings — shared by every instance.
+    // ~/Library/Application Support/Cuttlefish/Cuttlefish.settings — shared by every instance. (The folder
+    // and the file a copy called Cuttlefish left are carried over by product::settingsFile.)
     struct Settings
     {
         Settings()
         {
             juce::PropertiesFile::Options o;
-            o.applicationName = "Stacks";
+            o.applicationName = product::name;
             o.filenameSuffix = "settings";
-            o.folderName = "Stacks";
+            o.folderName = product::name;
             o.osxLibrarySubFolder = "Application Support";
             o.storageFormat = juce::PropertiesFile::storeAsXML;
-            file = std::make_unique<juce::PropertiesFile> (o);
+            file = std::make_unique<juce::PropertiesFile> (product::settingsFile(), o);
         }
         std::unique_ptr<juce::PropertiesFile> file;
     };
@@ -117,7 +119,7 @@ StacksAudioProcessor::StacksAudioProcessor()
     loadEngineFromSettings();
     refreshOllamaModels();
 
-    currentFolder = juce::File (settings().getValue ("libraryFolder", libraryRoot().getFullPathName()));
+    currentFolder = juce::File (product::adoptPath (settings().getValue ("libraryFolder", libraryRoot().getFullPathName())));
     if (! currentFolder.isDirectory() || ! currentFolder.isAChildOf (libraryRoot().getParentDirectory()))
         currentFolder = libraryRoot();
     libraryRoot().createDirectory();
@@ -1166,7 +1168,7 @@ bool StacksAudioProcessor::importWavetable (const juce::File& source, int slot, 
     if (! source.isAChildOf (dir) && (! target.existsAsFile() || target.getSize() != source.getSize()))
         if (! source.copyFileTo (target))
         {
-            error = "could not copy the file into the Stacks wavetables folder";
+            error = "could not copy the file into the Cuttlefish wavetables folder";
             return false;
         }
 
@@ -1515,7 +1517,7 @@ bool StacksAudioProcessor::importSample (const juce::File& source, juce::String&
     if (! source.isAChildOf (dir) && (! target.existsAsFile() || target.getSize() != source.getSize()))
         if (! source.copyFileTo (target))
         {
-            error = "could not copy the file into the Stacks Samples folder";
+            error = "could not copy the file into the Cuttlefish Samples folder";
             return false;
         }
     auto data = samples.read (target, error);
@@ -2308,7 +2310,7 @@ void StacksAudioProcessor::refreshTaste()
 }
 
 // The ratings folder in one number: every log's size and date. Another open
-// copy of Stacks (a second track, the standalone beside the host) writes to
+// copy of Cuttlefish (a second track, the standalone beside the host) writes to
 // the same folder; when the number moves, this copy reads the folder again.
 juce::int64 StacksAudioProcessor::ratingsSignature()
 {
@@ -2338,7 +2340,7 @@ void StacksAudioProcessor::forgetRatings()
     tasteSignature = ratingsSignature();
     lastRatingMade = {};
     ratedThisSession = 0;
-    labState.status = "Ratings forgotten: Stacks generates as it did on the first day";
+    labState.status = "Ratings forgotten: Cuttlefish generates as it did on the first day";
     labBroadcaster.sendChangeMessage();
 }
 
@@ -2703,11 +2705,9 @@ void StacksAudioProcessor::auditionSeed()
 }
 
 //==============================================================================
-// ~/Music rather than ~/Documents: Documents is behind a macOS privacy prompt
-// that blocks the plug-in on first launch inside a host.
 juce::File StacksAudioProcessor::libraryRoot()
 {
-    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Stacks Patches");
+    return product::libraryDirectory();
 }
 
 juce::File StacksAudioProcessor::historyRoot()
@@ -2989,7 +2989,7 @@ void StacksAudioProcessor::treeFromVar (const juce::var& parsed)
                 if (auto p = Patch::fromVar (item))
                 {
                     if (auto* obj = item.getDynamicObject())
-                        p->filePath = obj->getProperty ("file").toString();
+                        p->filePath = product::adoptPath (obj->getProperty ("file").toString());   // a project saved while the library had its former name
                     out.push_back (*p);
                 }
         return out;

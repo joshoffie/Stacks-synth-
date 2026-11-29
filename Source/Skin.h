@@ -13,8 +13,8 @@ namespace stacks
 // pixel = two image pixels) unless skin.json says otherwise.
 //
 // Looked up in order, later folders override earlier ones:
-//   <bundle>/Contents/Resources/Skin          what ships with Stacks
-//   ~/Music/Stacks Patches/skin               the user's (or designer's) drop folder
+//   <bundle>/Contents/Resources/Skin          what ships with Cuttlefish
+//   ~/Music/Cuttlefish Patches/skin               the user's (or designer's) drop folder
 //   $STACKS_SKIN_DIR                          for tools
 //
 // Design/Skin spec.md lists every name with its size, frames and slice margins.

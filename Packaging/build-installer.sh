@@ -1,11 +1,17 @@
 #!/bin/sh
-# Builds the signed macOS installer: Stacks-<version>.pkg with the Audio Unit,
+# Builds the signed macOS installer: Cuttlefish-<version>.pkg with the Audio Unit,
 # the VST3, the standalone app and the sound engine data.
+#
+# Cuttlefish was called Stacks. The plug-in answers to the same codes as it did
+# (so projects made with Stacks open), which means a Stacks plug-in left beside
+# it would clash: every package here removes the bundle of the old name before
+# it installs, and the engine package takes over the engine data's old folder
+# instead of putting a second 2.5 GB copy beside it.
 #
 #   Packaging/build-installer.sh [--model /path/to/engine.gguf] [--notary-profile NAME] [--skip-build] [--update-only]
 #
-# Produces dist/Stacks-<version>.pkg (full: plug-ins, app and the engine data,
-# for a first install) and dist/Stacks-<version>-update.pkg (plug-ins and app
+# Produces dist/Cuttlefish-<version>.pkg (full: plug-ins, app and the engine data,
+# for a first install) and dist/Cuttlefish-<version>-update.pkg (plug-ins and app
 # only, a few MB, for everyone who already has the engine data). --update-only
 # skips the full package and does not need the engine file.
 #
@@ -19,7 +25,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/build.nosync"
 OUT="$ROOT/dist"
 # Staged outside the project: iCloud Drive re-adds Finder attributes that codesign rejects.
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/stacks-installer.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/cuttlefish-installer.XXXXXX")"
 STAGE="$WORK/stage"
 trap 'rm -rf "$WORK"' EXIT
 APP_ID="Developer ID Application"
@@ -39,12 +45,14 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-VERSION="$(sed -n 's/^project(Stacks VERSION \([0-9.]*\).*/\1/p' "$ROOT/CMakeLists.txt")"
+VERSION="$(sed -n 's/^project(Cuttlefish VERSION \([0-9.]*\).*/\1/p' "$ROOT/CMakeLists.txt")"
 [ -n "$VERSION" ] || { echo "could not read the version from CMakeLists.txt" >&2; exit 1; }
 
 # The engine data: the user's own copy, else the shared one, else a path given.
 if [ -z "$MODEL" ]; then
-    for candidate in "$HOME/Library/Application Support/Stacks/models/Qwen3-4B-Q4_K_M.gguf" \
+    for candidate in "$HOME/Library/Application Support/Cuttlefish/models/Qwen3-4B-Q4_K_M.gguf" \
+                     "/Library/Application Support/Cuttlefish/models/Qwen3-4B-Q4_K_M.gguf" \
+                     "$HOME/Library/Application Support/Stacks/models/Qwen3-4B-Q4_K_M.gguf" \
                      "/Library/Application Support/Stacks/models/Qwen3-4B-Q4_K_M.gguf"; do
         [ -f "$candidate" ] && MODEL="$candidate" && break
     done
@@ -53,7 +61,7 @@ if [ "$UPDATE_ONLY" = 0 ]; then
     [ -f "$MODEL" ] || { echo "engine data not found; pass --model /path/to/Qwen3-4B-Q4_K_M.gguf (or --update-only)" >&2; exit 1; }
 fi
 
-echo "== Stacks $VERSION"
+echo "== Cuttlefish $VERSION"
 [ "$UPDATE_ONLY" = 0 ] && echo "   engine data: $MODEL ($(du -h "$MODEL" | cut -f1))"
 
 if [ "$SKIP_BUILD" = 0 ]; then
@@ -64,35 +72,49 @@ fi
 
 ART="$BUILD/Stacks_artefacts/Release"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/app" "$STAGE/au" "$STAGE/vst3" "$STAGE/engine/Library/Application Support/Stacks/models" "$WORK/pkgs" "$STAGE/res" "$OUT"
-cp -R "$ART/Standalone/Stacks.app" "$STAGE/app/"
-cp -R "$ART/AU/Stacks.component" "$STAGE/au/"
-cp -R "$ART/VST3/Stacks.vst3" "$STAGE/vst3/"
+mkdir -p "$STAGE/app" "$STAGE/au" "$STAGE/vst3" "$STAGE/engine/Library/Application Support/Cuttlefish/models" "$WORK/pkgs" "$STAGE/res" "$OUT"
+cp -R "$ART/Standalone/Cuttlefish.app" "$STAGE/app/"
+cp -R "$ART/AU/Cuttlefish.component" "$STAGE/au/"
+cp -R "$ART/VST3/Cuttlefish.vst3" "$STAGE/vst3/"
 if [ "$UPDATE_ONLY" = 0 ]; then
-    cp "$MODEL" "$STAGE/engine/Library/Application Support/Stacks/models/Qwen3-4B-Q4_K_M.gguf"
+    cp "$MODEL" "$STAGE/engine/Library/Application Support/Cuttlefish/models/Qwen3-4B-Q4_K_M.gguf"
     chmod -R a+rX "$STAGE/engine"
 fi
 cp "$ROOT/Packaging/welcome.txt" "$ROOT/Packaging/conclusion.txt" "$STAGE/res/"
 
 echo "== signing bundles"
-for bundle in "$STAGE/app/Stacks.app" "$STAGE/au/Stacks.component" "$STAGE/vst3/Stacks.vst3"; do
+for bundle in "$STAGE/app/Cuttlefish.app" "$STAGE/au/Cuttlefish.component" "$STAGE/vst3/Cuttlefish.vst3"; do
     xattr -cr "$bundle"
     codesign --force --timestamp --options runtime \
-             --entitlements "$ROOT/Packaging/Stacks.entitlements" \
+             --entitlements "$ROOT/Packaging/Cuttlefish.entitlements" \
              --sign "$APP_ID" "$bundle"
     codesign --verify --strict --verbose=1 "$bundle"
 done
 
 echo "== component packages"
-pkgbuild --component "$STAGE/au/Stacks.component" --install-location /Library/Audio/Plug-Ins/Components \
-         --identifier com.hoffmanaudio.stacks.au --version "$VERSION" "$WORK/pkgs/Stacks-AU.pkg" >/dev/null
-pkgbuild --component "$STAGE/vst3/Stacks.vst3" --install-location /Library/Audio/Plug-Ins/VST3 \
-         --identifier com.hoffmanaudio.stacks.vst3 --version "$VERSION" "$WORK/pkgs/Stacks-VST3.pkg" >/dev/null
-pkgbuild --component "$STAGE/app/Stacks.app" --install-location /Applications \
-         --identifier com.hoffmanaudio.stacks.app --version "$VERSION" "$WORK/pkgs/Stacks-App.pkg" >/dev/null
+# What each package does before it installs: the bundle a copy called Stacks left goes (it would answer
+# to the same plug-in codes), and the engine data's old folder is taken over under the new name.
+before_install() {   # $1 package, $2... the shell lines to run
+    scripts="$WORK/scripts-$1"
+    shift
+    mkdir -p "$scripts"
+    { echo '#!/bin/sh'; for line in "$@"; do echo "$line"; done; echo 'exit 0'; } > "$scripts/preinstall"
+    chmod 755 "$scripts/preinstall"
+}
+before_install au     'rm -rf "/Library/Audio/Plug-Ins/Components/Stacks.component"'
+before_install vst3   'rm -rf "/Library/Audio/Plug-Ins/VST3/Stacks.vst3"'
+before_install app    'rm -rf "/Applications/Stacks.app"'
+before_install engine 'if [ -d "/Library/Application Support/Stacks" ] && [ ! -e "/Library/Application Support/Cuttlefish" ]; then mv "/Library/Application Support/Stacks" "/Library/Application Support/Cuttlefish"; fi'
+
+pkgbuild --component "$STAGE/au/Cuttlefish.component" --install-location /Library/Audio/Plug-Ins/Components --scripts "$WORK/scripts-au" \
+         --identifier com.hoffmanaudio.cuttlefish.au --version "$VERSION" "$WORK/pkgs/Cuttlefish-AU.pkg" >/dev/null
+pkgbuild --component "$STAGE/vst3/Cuttlefish.vst3" --install-location /Library/Audio/Plug-Ins/VST3 --scripts "$WORK/scripts-vst3" \
+         --identifier com.hoffmanaudio.cuttlefish.vst3 --version "$VERSION" "$WORK/pkgs/Cuttlefish-VST3.pkg" >/dev/null
+pkgbuild --component "$STAGE/app/Cuttlefish.app" --install-location /Applications --scripts "$WORK/scripts-app" \
+         --identifier com.hoffmanaudio.cuttlefish.app --version "$VERSION" "$WORK/pkgs/Cuttlefish-App.pkg" >/dev/null
 if [ "$UPDATE_ONLY" = 0 ]; then
-    pkgbuild --root "$STAGE/engine" --install-location / \
-             --identifier com.hoffmanaudio.stacks.engine --version "$VERSION" "$WORK/pkgs/Stacks-Engine.pkg" >/dev/null
+    pkgbuild --root "$STAGE/engine" --install-location / --scripts "$WORK/scripts-engine" \
+             --identifier com.hoffmanaudio.cuttlefish.engine --version "$VERSION" "$WORK/pkgs/Cuttlefish-Engine.pkg" >/dev/null
 fi
 
 cp "$ROOT/Packaging/welcome-update.txt" "$STAGE/res/"
@@ -118,8 +140,8 @@ build_product() {   # $1 distribution file, $2 output name
     echo "   $OUT/$2 ($(du -h "$OUT/$2" | cut -f1))"
 }
 
-build_product distribution-update.xml "Stacks-$VERSION-update.pkg"
+build_product distribution-update.xml "Cuttlefish-$VERSION-update.pkg"
 if [ "$UPDATE_ONLY" = 0 ]; then
-    build_product distribution.xml "Stacks-$VERSION.pkg"
+    build_product distribution.xml "Cuttlefish-$VERSION.pkg"
 fi
 echo "== done"

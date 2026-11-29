@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # Oldest macOS the plugin will run on. Must be set before project().
 set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version")
 
-project(Stacks VERSION 0.1.3 LANGUAGES C CXX)
+project(Cuttlefish VERSION 0.1.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -70,10 +70,15 @@ if(STACKS_AAX_SDK_PATH AND EXISTS "${STACKS_AAX_SDK_PATH}")
     message(STATUS "AAX format enabled with SDK at ${STACKS_AAX_SDK_PATH}")
 endif()
 
+# The product is Cuttlefish. It was called Stacks, and the build's own names (this target, the
+# test and tool programs, the C++ namespace) still are. What a host identifies the plug-in by, the
+# manufacturer and plug-in codes below, is unchanged on purpose: a project made with Stacks opens
+# with Cuttlefish. A copy of the old Stacks plug-in left installed beside it would answer to the
+# same codes, so it must be removed (the installer does; see Packaging).
 juce_add_plugin(Stacks
-    PRODUCT_NAME "Stacks"
+    PRODUCT_NAME "Cuttlefish"
     COMPANY_NAME "Hoffman Audio"
-    BUNDLE_ID com.hoffmanaudio.stacks
+    BUNDLE_ID com.hoffmanaudio.cuttlefish
     PLUGIN_MANUFACTURER_CODE Hofa
     PLUGIN_CODE Stck
     FORMATS ${STACKS_FORMATS}
@@ -116,9 +121,9 @@ if(APPLE)
         endif()
         set(bundles "$<TARGET_BUNDLE_DIR:Stacks_${fmt}>")
         if(fmt STREQUAL "AU")
-            list(APPEND bundles "$ENV{HOME}/Library/Audio/Plug-Ins/Components/Stacks.component")
+            list(APPEND bundles "$ENV{HOME}/Library/Audio/Plug-Ins/Components/Cuttlefish.component")
         elseif(fmt STREQUAL "VST3")
-            list(APPEND bundles "$ENV{HOME}/Library/Audio/Plug-Ins/VST3/Stacks.vst3")
+            list(APPEND bundles "$ENV{HOME}/Library/Audio/Plug-Ins/VST3/Cuttlefish.vst3")
         endif()
         foreach(bundle IN LISTS bundles)
             add_custom_command(TARGET Stacks_${fmt} POST_BUILD
@@ -197,7 +202,7 @@ if(APPLE)
         JUCE_USE_CURL=0
         JUCE_STRICT_REFCOUNTEDPOINTER=1
         JUCE_MODAL_LOOPS_PERMITTED=1
-        "JucePlugin_Name=\"Stacks\"")
+        "JucePlugin_Name=\"Cuttlefish\"")
     target_link_libraries(StacksUiKit
         PRIVATE
             juce::juce_audio_utils

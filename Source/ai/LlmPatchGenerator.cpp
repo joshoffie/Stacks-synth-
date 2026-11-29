@@ -1,4 +1,5 @@
 #include "LlmPatchGenerator.h"
+#include "ModelManager.h"
 #include <set>
 
 #include <string>
@@ -492,7 +493,7 @@ juce::String LlmPatchGenerator::name() const
 juce::String LlmPatchGenerator::systemPrompt (bool designWaves)
 {
     juce::String s;
-    s << "You are an expert sound designer programming Stacks, a polyphonic hybrid wavetable/FM synthesizer.\n"
+    s << "You are an expert sound designer programming Cuttlefish, a polyphonic hybrid wavetable/FM synthesizer.\n"
       << "Signal path: oscillators A and B (morphing wavetables; B can frequency-modulate A), plus a sub oscillator and noise, "
       << "into a ladder filter with its own envelope, then the amplitude envelope, then chorus, delay and reverb. "
       << "LFOs, a mod envelope, velocity, key, mod wheel, aftertouch and per-note random are wired to targets through connections. Unison stacks detuned copies of a note for width.\n\n"
@@ -944,8 +945,7 @@ std::vector<Patch> LlmPatchGenerator::generate (const GenerationRequest& request
 
     // Written up front so a failed run can still be inspected.
     {
-        auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                       .getChildFile ("Application Support").getChildFile ("Stacks");
+        auto dir = ModelManager::appDataDirectory();
         dir.createDirectory();
         dir.getChildFile ("last-ai-prompt.txt").replaceWithText (systemPrompt (req.designWaves) + "\n\n----- USER -----\n" + userPrompt (req));
         dir.getChildFile ("grammar.gbnf").replaceWithText (grammar (req.count, req.designWaves));
@@ -1232,8 +1232,7 @@ std::vector<Patch> LlmPatchGenerator::generate (const GenerationRequest& request
 
     // Keep the last exchange on disk: invaluable when tuning the prompt.
     {
-        auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                       .getChildFile ("Application Support").getChildFile ("Stacks");
+        auto dir = ModelManager::appDataDirectory();
         dir.createDirectory();
         dir.getChildFile ("last-ai-reply.txt").replaceWithText (rawReply + (error.isNotEmpty() ? "\n\n----- ERROR -----\n" + error : juce::String()));
     }

@@ -1,4 +1,5 @@
 #include "Skin.h"
+#include "Product.h"
 #include <juce_core/juce_core.h>
 
 namespace stacks::skin
@@ -39,7 +40,7 @@ namespace
 
 juce::File userFolder()
 {
-    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Stacks Patches").getChildFile ("skin");
+    return stacks::product::libraryDirectory().getChildFile ("skin");
 }
 
 void loadFrom (const juce::File& folder)

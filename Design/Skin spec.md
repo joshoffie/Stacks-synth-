@@ -1,6 +1,6 @@
-# Stacks skin: the image files
+# Cuttlefish skin: the image files
 
-Stacks draws its interface from a folder of PNG files. Edit them in Photoshop,
+Cuttlefish draws its interface from a folder of PNG files. Edit them in Photoshop,
 export them with the same names and sizes, and the plug-in shows your version.
 Any file you leave out keeps the built-in look, so you can work one piece at a
 time.
@@ -20,16 +20,16 @@ name written next to the piece it paints. Start there.
 
 - **PNG, 2x.** Every file is painted at twice its on-screen size (one screen
   pixel = two image pixels). The sizes below are image pixels.
-- **Same name, same size, same frame count.** The file name is how Stacks finds
+- **Same name, same size, same frame count.** The file name is how Cuttlefish finds
   the piece. Keep transparency where the current file has it.
 - **White pieces get colored by the app.** Blocks, the slab, the links and the
-  generic tile are painted in white/grey; Stacks multiplies them by each
+  generic tile are painted in white/grey; Cuttlefish multiplies them by each
   sound's colour. Paint shading in greys, not in colour.
 - **Nine-slice pieces stretch.** Cards, buttons, panels: the corners stay as
   painted, the edges and the middle stretch. Keep details within the margin
   listed; the middle should be flat or a smooth gradient.
-- **Where to put them while testing:** `~/Music/Stacks Patches/skin/` on a Mac
-  running Stacks. Reopen the plug-in window to reload. The shipped set lives
+- **Where to put them while testing:** `~/Music/Cuttlefish Patches/skin/` on a Mac
+  running Cuttlefish. Reopen the plug-in window to reload. The shipped set lives
   in the app bundle.
 - `skin.json` in the same folder sets the scale and the slice margins; the
   exported one is correct for these sizes. Set `"knobArc": false` if your knob

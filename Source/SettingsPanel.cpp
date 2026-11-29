@@ -31,7 +31,7 @@ SettingsPanel::SettingsPanel (StacksAudioProcessor& p) : processor (p)
     // addAndMakeVisible (engineLabel);   // engine choice parked: the model ships inside the app
     addChildComponent (engineLabel);
 
-    engineBox.setTooltip ("Who designs the patches: a model running inside Stacks, a model served by the Ollama app, or the random breeder");
+    engineBox.setTooltip ("Who designs the patches: a model running inside Cuttlefish, a model served by the Ollama app, or the random breeder");
     engineBox.onChange = [this] { engineChosen(); };
     // addAndMakeVisible (engineBox);   // engine choice parked: the model ships inside the app
     addChildComponent (engineBox);
@@ -94,7 +94,7 @@ SettingsPanel::SettingsPanel (StacksAudioProcessor& p) : processor (p)
 
     mtsLabel.setFont (StacksLookAndFeel::font (12.0f));
     mtsLabel.setColour (juce::Label::textColourId, colours::muted);
-    mtsLabel.setTooltip ("MTS-ESP (ODDSound) microtuning. Run an MTS-ESP master (the free MTS-ESP Mini, Scala, or Surge XT as master) and every note in Stacks follows its scale; nothing to set up here.");
+    mtsLabel.setTooltip ("MTS-ESP (ODDSound) microtuning. Run an MTS-ESP master (the free MTS-ESP Mini, Scala, or Surge XT as master) and every note in Cuttlefish follows its scale; nothing to set up here.");
     addAndMakeVisible (mtsLabel);
 
     guideTitle.setText ("Model guide", juce::dontSendNotification);
@@ -117,7 +117,7 @@ SettingsPanel::SettingsPanel (StacksAudioProcessor& p) : processor (p)
     saveGuideButton.setButtonText ("Save the guide as a file...");
     saveGuideButton.onClick = [this]
     {
-        auto file = ModelManager::appDataDirectory().getChildFile ("Stacks model guide.md");
+        auto file = ModelManager::appDataDirectory().getChildFile ("Cuttlefish model guide.md");
         file.replaceWithText (guideText());
         file.revealToUser();
     };
@@ -142,7 +142,7 @@ SettingsPanel::SettingsPanel (StacksAudioProcessor& p) : processor (p)
     tasteLabel.setJustificationType (juce::Justification::topLeft);
     tasteLabel.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (tasteLabel);
-    forgetButton.setTooltip ("Stacks goes back to generating as it did on the first day. The ratings move to a Forgotten folder in your library.");
+    forgetButton.setTooltip ("Cuttlefish goes back to generating as it did on the first day. The ratings move to a Forgotten folder in your library.");
     forgetButton.onClick = [this] { confirmForget(); };
     addAndMakeVisible (forgetButton);
 
@@ -177,7 +177,7 @@ juce::DialogWindow* SettingsPanel::show (StacksAudioProcessor& p, juce::Componen
     juce::DialogWindow::LaunchOptions o;
     o.content.setOwned (new SettingsPanel (p));
     o.content->setSize (640, 430);   // calm, MPE, microtuning, the tips, the window size, your taste
-    o.dialogTitle = "Stacks settings";
+    o.dialogTitle = "Cuttlefish settings";
     o.dialogBackgroundColour = colours::background;
     o.escapeKeyTriggersCloseButton = true;
     o.useNativeTitleBar = true;
@@ -242,7 +242,7 @@ void SettingsPanel::confirmForget()
     juce::NativeMessageBox::showAsync (juce::MessageBoxOptions()
                                            .withIconType (juce::MessageBoxIconType::QuestionIcon)
                                            .withTitle ("Forget your ratings?")
-                                           .withMessage ("Stacks goes back to generating as it did on the first day. Your ratings move to a Forgotten folder in your library, so nothing is lost.")
+                                           .withMessage ("Cuttlefish goes back to generating as it did on the first day. Your ratings move to a Forgotten folder in your library, so nothing is lost.")
                                            .withButton ("Forget")
                                            .withButton ("Keep")
                                            .withAssociatedComponent (this),
@@ -261,7 +261,7 @@ void SettingsPanel::rebuildMenu()
     menuBuiltins.clear();
     menuOllama.clear();
 
-    engineBox.addSectionHeading ("Built-in (runs inside Stacks, offline)");
+    engineBox.addSectionHeading ("Built-in (runs inside Cuttlefish, offline)");
     for (const auto& m : processor.builtInModels())
     {
         juce::String label = m.label;
@@ -396,9 +396,9 @@ void SettingsPanel::addModelFromUrl()
 
 juce::String SettingsPanel::guideText()
 {
-    return juce::String::fromUTF8 (R"(STACKS MODEL GUIDE
+    return juce::String::fromUTF8 (R"(CUTTLEFISH MODEL GUIDE
 
-Stacks designs patches with a language model that runs inside the plug-in.
+Cuttlefish designs patches with a language model that runs inside the plug-in.
 Nothing leaves your Mac, there is no account and no subscription. The model
 is just a file; this guide explains the choices.
 
@@ -415,15 +415,15 @@ THE BUILT-IN MODELS (recommended)
                half the speed of the 4B.
 
 The first time you press Generate with a model that isn't on this Mac yet,
-Stacks downloads it (from Hugging Face) into
-~/Library/Application Support/Stacks/models and then runs your request.
+Cuttlefish downloads it (from Hugging Face) into
+~/Library/Application Support/Cuttlefish/models and then runs your request.
 You can also start the download from this window. Models are unloaded after
 ten idle minutes to give the memory back; the first batch after a pause
 takes a few seconds longer while the model loads.
 
 OLLAMA'S COPIES
 
-If you use the Ollama app, Stacks lists the Qwen3 models it has already
+If you use the Ollama app, Cuttlefish lists the Qwen3 models it has already
 pulled as "Ollama's copy" and loads those files directly, so there is no
 second download. Selecting "Ollama: <model>" instead sends the work to the
 Ollama app over the local network port - handy for trying other models
@@ -442,14 +442,14 @@ convert_hf_to_gguf.py does it). What matters:
   - Quantised files work well: Q4_K_M is the usual sweet spot. Expect about
     0.6 GB of RAM per billion parameters at Q4, plus a little for context.
   - The model needs a chat template inside the file (almost all do).
-    Stacks adds an empty "thinking" block for models that reason, so Qwen3
+    Cuttlefish adds an empty "thinking" block for models that reason, so Qwen3
     and similar answer directly.
   - Output is grammar-constrained, so any model produces valid patches; the
     difference between models is musical judgement and how well they follow
     your direction.
-  - The context window must hold about 6,000 tokens. Stacks asks for 12k.
+  - The context window must hold about 6,000 tokens. Cuttlefish asks for 12k.
 
-Stacks remembers the file's location; "Forget this model" only removes it
+Cuttlefish remembers the file's location; "Forget this model" only removes it
 from the list.
 
 WHAT THE ENGINE ACTUALLY DOES
@@ -468,7 +468,7 @@ TROUBLESHOOTING
   - Slow batches: close other heavy apps; try the 1.7B; turn off "Design
     wavetables" in the Lab for about a third less work per patch.
   - Logs and the last prompt/reply live in
-    ~/Library/Application Support/Stacks (llama.log, last-ai-prompt.txt,
+    ~/Library/Application Support/Cuttlefish (llama.log, last-ai-prompt.txt,
     last-ai-reply.txt) - useful when reporting a problem.
 )");
 }

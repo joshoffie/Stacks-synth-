@@ -1,7 +1,7 @@
-Stacks is installed.
+Cuttlefish is installed.
 
-Open your DAW and add Stacks (Hoffman Audio) as an instrument, or launch the Stacks app from Applications.
+Open your DAW and add Cuttlefish (Hoffman Audio) as an instrument, or launch the Cuttlefish app from Applications.
 
 The first sound you grow can take up to a minute while the engine warms up. Everything after that is quicker. A short guide shows you around the first time you open each screen.
 
-Presets you save land in Music/Stacks Patches.
+Presets you save land in Music/Cuttlefish Patches.

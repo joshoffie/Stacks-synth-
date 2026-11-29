@@ -7,7 +7,7 @@ Everything here runs on your Mac. Friends only ever receive the `.pkg` file.
 1. **Bump the version.** Open `CMakeLists.txt` and change the number on this line:
 
    ```
-   project(Stacks VERSION 0.1.0 LANGUAGES C CXX)
+   project(Cuttlefish VERSION 0.1.0 LANGUAGES C CXX)
    ```
 
    0.1.0 → 0.1.1 → 0.1.2 and so on. macOS uses this number to decide that a
@@ -26,9 +26,9 @@ Everything here runs on your Mac. Friends only ever receive the `.pkg` file.
    certificate, uploads it to Apple's notary service, waits for "Accepted"
    (a few minutes) and staples the ticket. It leaves two files:
 
-   - `dist/Stacks-<version>.pkg` — the **full installer**, about 2.3 GB.
+   - `dist/Cuttlefish-<version>.pkg` — the **full installer**, about 2.3 GB.
      Plug-ins, app and the engine data. For a first install on a Mac.
-   - `dist/Stacks-<version>-update.pkg` — the **update**, a few MB. Plug-ins
+   - `dist/Cuttlefish-<version>-update.pkg` — the **update**, a few MB. Plug-ins
      and app only; it reuses the engine data already on the Mac.
 
    `--update-only` builds just the update (no engine file needed).
@@ -46,22 +46,22 @@ Everything here runs on your Mac. Friends only ever receive the `.pkg` file.
    further down, then notarize the packages with `Packaging/notarize.sh`.
 
    ```bash
-   Packaging/notarize.sh dist/Stacks-<version>.pkg dist/Stacks-<version>-update.pkg
+   Packaging/notarize.sh dist/Cuttlefish-<version>.pkg dist/Cuttlefish-<version>-update.pkg
    ```
 
 3. **Send the right file.** First-timers get the full installer; everyone who
-   already has Stacks gets the update. Upload to Drive, Dropbox or similar and
+   already has Cuttlefish gets the update. Upload to Drive, Dropbox or similar and
    share the link.
 
 ## How updates work (the model in one paragraph)
 
 The 2.3 GB is not the plug-in. It is one data file (the engine, a GGUF) that
-the plug-in reads, installed once to `/Library/Application Support/Stacks/models`.
+the plug-in reads, installed once to `/Library/Application Support/Cuttlefish/models`.
 Everything that changes between builds lives in the plug-ins and the app, about
 15 MB together. So: a first-timer gets the **full** package once; from then on
 every new build goes out as the **update** package, which overwrites the
 plug-ins and app in place and leaves the engine data alone. There is always
-one copy of Stacks on their Mac, the one most recently sent; nothing piles up,
+one copy of Cuttlefish on their Mac, the one most recently sent; nothing piles up,
 and their presets and settings (in their home folder) are never touched.
 
 - Someone new later: full package, whatever version is current (the full
@@ -85,7 +85,7 @@ the engine (llama.cpp) and would run the engine far too slowly to be useful.
 Download, double click, click through. Same steps for the first install and
 every update; the new version replaces the old one. The update package only
 works on a Mac that has had the full installer once (it has no engine data). Then restart the DAW (or
-in Logic: Plug-in Manager → Reset & Rescan). Stacks appears under Hoffman Audio.
+in Logic: Plug-in Manager → Reset & Rescan). Cuttlefish appears under Hoffman Audio.
 
 Because the package is notarized and stapled, Gatekeeper opens it with a
 double click; no right-click → Open, no "Open Anyway".
@@ -93,10 +93,10 @@ double click; no right-click → Open, no "Open Anyway".
 ## What the parts mean
 
 - `--model` is the engine data file (a GGUF) that gets bundled into the
-  package and installed to `/Library/Application Support/Stacks/models`. The
+  package and installed to `/Library/Application Support/Cuttlefish/models`. The
   path above is Ollama's copy of Qwen3 4B on this Mac. Any
   `Qwen3-4B-Q4_K_M.gguf` works; the script also looks in
-  `~/Library/Application Support/Stacks/models` when `--model` is omitted.
+  `~/Library/Application Support/Cuttlefish/models` when `--model` is omitted.
 - `--notary-profile stacks` names the Apple credentials stored in the login
   keychain on 2026-10-19 with:
 
@@ -117,5 +117,5 @@ double click; no right-click → Open, no "Open Anyway".
 - `Packaging/build-installer.sh` — the whole pipeline.
 - `Packaging/distribution.xml`, `distribution-update.xml` — the full and update installers' choices and text (no mention of what runs underneath).
 - `Packaging/welcome.txt`, `welcome-update.txt`, `conclusion.txt` — the screens the friend reads.
-- `Packaging/Stacks.entitlements` — hardened-runtime entitlements for the bundles.
+- `Packaging/Cuttlefish.entitlements` — hardened-runtime entitlements for the bundles.
 - `dist/` — output, ignored by git.

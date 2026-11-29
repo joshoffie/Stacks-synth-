@@ -364,7 +364,7 @@ void LibraryPanel::refresh()
         {
             if (! processor.loadLibraryPatch (f))
                 juce::NativeMessageBox::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::WarningIcon)
-                                                       .withTitle ("Couldn't open that preset").withMessage (f.getFileName() + " isn't a readable Stacks preset.").withButton ("OK"), nullptr);
+                                                       .withTitle ("Couldn't open that preset").withMessage (f.getFileName() + " isn't a readable Cuttlefish preset.").withButton ("OK"), nullptr);
             refresh();
         };
         row->onHeart = [this, f] { processor.toggleFavouriteFile (f); refresh(); };

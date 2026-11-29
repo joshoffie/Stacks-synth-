@@ -1,6 +1,6 @@
-# Stacks UI handoff
+# Cuttlefish UI handoff
 
-Everything a designer needs to redesign the Stacks interface, and what to send
+Everything a designer needs to redesign the Cuttlefish interface, and what to send
 back so it can go straight in.
 
 ## How the UI is built (read this first)
@@ -21,7 +21,7 @@ and can be handed over:
 
 ## What to send back
 
-Stacks now loads its look from PNG files. The folder `skin/` in this kit is
+Cuttlefish now loads its look from PNG files. The folder `skin/` in this kit is
 the current look exported as those files: every knob, button, card, tile and
 key, at 2x. **Open them in Photoshop, repaint, export with the same names and
 sizes, send the folder back.** It drops straight in; anything you don't change
@@ -65,7 +65,7 @@ knob arcs in that row, the active tab underline. Modulation sources have their
 own fixed colors (LFO 1-4 teal/blue/lilac/pink, envelopes, macros) drawn as
 dashed arcs around a modulated knob.
 
-`theme.json` goes in `~/Music/Stacks Patches/` and is read at launch, e.g.
+`theme.json` goes in `~/Music/Cuttlefish Patches/` and is read at launch, e.g.
 
 ```json
 { "background": "15161a", "card": "272a33", "accent": "ffb24a", "rowSound": "f2a541" }

@@ -148,7 +148,7 @@ public:
     void clearLab();
 
     // The tuning rig - not a feature. On only when ~/Library/Application Support/
-    // Stacks/tuning.on exists; nothing in the UI can switch it on. Keys 1 to 5
+    // Cuttlefish/tuning.on exists; nothing in the UI can switch it on. Keys 1 to 5
     // rate the playing sound (1 trash, 3 fine, 5 whoa); every rating and every finished
     // batch is appended to ratings/<host>-<date>.jsonl, which `StacksTests
     // --ratings` reads. The findings become guards, prompt lines and recipe
@@ -156,7 +156,7 @@ public:
     bool tuningMode() const                                { return tuning; }
     // Taste: what the player's ratings have taught this copy. Every generation request carries it.
     const TasteProfile& tasteProfile() const               { return taste; }
-    const TasteProfile& tasteForNextBatch();               // the profile a generation starting now gets: re-read first if another open copy of Stacks rated or forgot since
+    const TasteProfile& tasteForNextBatch();               // the profile a generation starting now gets: re-read first if another open copy of Cuttlefish rated or forgot since
     void forgetRatings();                                  // Settings > Start over: the logs move to a Forgotten folder, the profile is empty again
     void rateCurrent (int verdict);                        // 1 trash .. 3 fine .. 5 whoa
     struct Rating { int verdict = 0; double atMs = 0.0; };
@@ -242,7 +242,7 @@ public:
     void pushUndoSnapshot();                               // before a change made outside applyPatch (a dragged chain, a sample)
 
     // Which knobs Life may move: its usual ones unless the player says otherwise (right-click a knob). A
-    // setting of this copy of Stacks, not of a sound: it holds for every sound and every open instance.
+    // setting of this copy of Cuttlefish, not of a sound: it holds for every sound and every open instance.
     bool lifeCanMove (int paramIndex) const                { return Life::canMove (paramIndex); }
     bool lifeMoves (int paramIndex) const                  { return paramIndex >= 0 && paramIndex < kNumParams && lifeMay[(size_t) paramIndex].load (std::memory_order_relaxed) != 0; }
     void setLifeMoves (int paramIndex, bool);
@@ -270,7 +270,7 @@ public:
     void playPreview (const Patch&);                       // queues the phrase for the audio thread
     void hardCut()                                         { hardCutPending.store (true, std::memory_order_release); }   // kill voices and tails now
 
-    // The sample oscillator's file: copied into ~/Music/Stacks Patches/Samples, stored with the patch.
+    // The sample oscillator's file: copied into ~/Music/Cuttlefish Patches/Samples, stored with the patch.
     const SampleBank& sampleBank() const                   { return samples; }
     bool importSample (const juce::File&, juce::String& error);
     void clearSample();

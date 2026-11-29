@@ -894,7 +894,7 @@ namespace
 juce::String tweakSystemPrompt()
 {
     juce::String s;
-    s << "You adjust ONE existing patch on Stacks, a wavetable/FM synthesizer, by a small amount. "
+    s << "You adjust ONE existing patch on Cuttlefish, a wavetable/FM synthesizer, by a small amount. "
       << "The user asks for a change in plain words; reply with the fewest settings that achieve it (1 to 6), keeping the sound's character. "
       << "\"slightly\" means a small move, \"much\" a big one. Values are plain numbers in the unit given, within the range.\n"
       << "Settings (id: min to max [unit] - meaning):\n";

@@ -9,7 +9,7 @@ LifeShapes::Osc::Osc()
     for (auto& k : shownIdea) k.store (kNone, std::memory_order_relaxed);
 }
 
-LifeShapes::LifeShapes() : juce::Thread ("Stacks Life"), rng (juce::Time::getHighResolutionTicks() ^ (juce::int64) (juce::pointer_sized_int) this)
+LifeShapes::LifeShapes() : juce::Thread ("Cuttlefish Life"), rng (juce::Time::getHighResolutionTicks() ^ (juce::int64) (juce::pointer_sized_int) this)
 {
     seed (rng.nextInt64());
 }

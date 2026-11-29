@@ -7,7 +7,7 @@
 namespace stacks
 {
 
-// A folder browser over ~/Documents/Stacks Patches: folders you can enter and
+// A folder browser over ~/Documents/Cuttlefish Patches: folders you can enter and
 // create, patches you click to load and heart to breed from.
 class LibraryPanel : public juce::Component
 {

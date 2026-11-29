@@ -1,4 +1,4 @@
-// Paints every screen of the Stacks editor to PNG files, without a window.
+// Paints every screen of the Cuttlefish editor to PNG files, without a window.
 //
 //   StacksUiKit <output directory> [scale = 2] [preset.json]
 //
@@ -6,6 +6,7 @@
 // the stack carry real values. Hand the folder to a designer; see Design/UI handoff.md.
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
+#include "Product.h"
 #include "PluginEditor.h"
 #include <functional>
 #include <sys/resource.h>
@@ -226,7 +227,7 @@ namespace
             return true;
         };
 
-        std::printf ("Stacks smoke test\n");
+        std::printf ("Cuttlefish smoke test\n");
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
         auto processor = std::make_unique<StacksAudioProcessor>();
         processor->prepareToPlay (48000.0, 512);
@@ -320,7 +321,7 @@ namespace
 
 namespace
 {
-    // Proves that a rating is part of this player's Stacks the moment it is made:
+    // Proves that a rating is part of this player's Cuttlefish the moment it is made:
     // every press moves the profile at once, a pattern switches on with the press
     // that completes it, the next generation request carries it, a second open
     // copy sees it without a restart, and forgetting empties both. Runs only in a
@@ -389,7 +390,7 @@ namespace
         using namespace stacks;
         if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
         {
-            std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+            std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Cuttlefish sets up its library\n");
             return 2;
         }
         int failures = 0;
@@ -606,7 +607,7 @@ static int lifeProbe (const juce::File& file, int level, int seconds, int freeze
     using namespace stacks;
     if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
     {
-        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Cuttlefish sets up its library\n");
         return 2;
     }
     const auto patch = Patch::fromJson (file.loadFileAsString());
@@ -729,7 +730,7 @@ static int lifeHarmonics (const juce::File& file, int level, int seconds, int no
     using namespace stacks;
     if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
     {
-        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Cuttlefish sets up its library\n");
         return 2;
     }
     const auto patch = Patch::fromJson (file.loadFileAsString());
@@ -830,7 +831,7 @@ static int lifeKnobs (const juce::File& file, int level, int seconds)
     using namespace stacks;
     if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
     {
-        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Cuttlefish sets up its library\n");
         return 2;
     }
     const auto patch = Patch::fromJson (file.loadFileAsString());
@@ -888,6 +889,64 @@ static int lifeKnobs (const juce::File& file, int level, int seconds)
     return 0;
 }
 
+// The product was called Stacks. A copy that finds the folders Stacks left carries them over to the new
+// name the first time it runs, and everything in them is still there: the settings, the library with its
+// sounds and ratings, a full path written down under the old name. Run in an EMPTY home: this makes the
+// old folders there itself, before anything of the product has looked for them.
+//   StacksUiKit --rename-check
+static int renameCheck()
+{
+    using namespace stacks;
+    const auto home = juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {});
+    if (home.isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: this check makes and renames folders in the home it is given\n");
+        return 2;
+    }
+    int failures = 0;
+    auto check = [&] (bool ok, const juce::String& what) { std::printf ("  %s  %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+    const auto music = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+    const auto support = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Application Support");
+    const auto oldLibrary = music.getChildFile ("Stacks Patches"), newLibrary = music.getChildFile ("Cuttlefish Patches");
+    const auto oldData = support.getChildFile ("Stacks"), newData = support.getChildFile ("Cuttlefish");
+    // (the home may be spelled through a link, /tmp for /private/tmp: it is the same folder if Music sits directly in one of that name)
+    if (! juce::File (home).isDirectory() || music.getParentDirectory().getFileName() != juce::File (home).getFileName() || music.getParentDirectory().getNumberOfChildFiles (juce::File::findFilesAndDirectories) > 0 || newLibrary.exists() || newData.exists() || oldLibrary.exists() || oldData.exists())
+    {
+        std::printf ("the home given is not an empty one of this check's own: nothing done\n  home %s\n  music %s\n  support %s\n", home.toRawUTF8(), music.getFullPathName().toRawUTF8(), support.getFullPathName().toRawUTF8());
+        return 2;
+    }
+    // what a copy called Stacks left behind
+    Patch mine; mine.name = "My Old Sound"; mine.category = "Pad";
+    oldLibrary.getChildFile ("Mine").createDirectory();
+    oldLibrary.getChildFile ("Mine").getChildFile ("My Old Sound.json").replaceWithText (mine.toJson());
+    oldLibrary.getChildFile ("Taste").createDirectory();
+    oldLibrary.getChildFile ("Taste").getChildFile ("ratings.jsonl").replaceWithText ("{\"key\":\"k\",\"verdict\":5,\"category\":\"Pad\",\"recipe\":\"r\",\"features\":[]}\n");
+    oldData.createDirectory();
+    oldData.getChildFile ("Stacks.settings").replaceWithText ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\n<PROPERTIES>\n  <VALUE name=\"calm\" val=\"1\"/>\n  <VALUE name=\"libraryFolder\" val=\""
+                                                             + oldLibrary.getChildFile ("Mine").getFullPathName() + "\"/>\n</PROPERTIES>\n");
+    oldData.getChildFile ("models").createDirectory();
+    oldData.getChildFile ("models").getChildFile ("a-model.gguf").replaceWithText ("not really a model");
+
+    auto p = std::make_unique<StacksAudioProcessor>();
+    check (newLibrary.isDirectory() && ! oldLibrary.exists(), "the library folder has its new name, and the old one is gone (renamed, not copied)");
+    check (newData.isDirectory() && ! oldData.exists(), "so has the folder of settings and models");
+    check (newLibrary.getChildFile ("Mine").getChildFile ("My Old Sound.json").existsAsFile() && newLibrary.getChildFile ("Taste").getChildFile ("ratings.jsonl").existsAsFile(),
+           "the player's sound and ratings are in it");
+    check (newData.getChildFile ("Cuttlefish.settings").existsAsFile() && ! newData.getChildFile ("Stacks.settings").exists() && p->calmMode(),
+           "the settings file was renamed with it and its settings still hold (calm mode was on)");
+    check (newData.getChildFile ("models").getChildFile ("a-model.gguf").loadFileAsString() == "not really a model" && ModelManager::locateModelFile ("a-model.gguf") == newData.getChildFile ("models").getChildFile ("a-model.gguf"),
+           "the downloaded model is found where it now is");
+    check (StacksAudioProcessor::libraryRoot() == newLibrary && p->libraryFolder() == newLibrary.getChildFile ("Mine"),
+           "the folder the player last saved into, written down under the old name, is followed to where it is now");
+    check (product::adoptPath (oldLibrary.getChildFile ("Samples").getChildFile ("kick.wav").getFullPathName()) == newLibrary.getChildFile ("Samples").getChildFile ("kick.wav").getFullPathName()
+           && product::adoptPath ("/somewhere/else/Stacks Patches/x.wav") == "/somewhere/else/Stacks Patches/x.wav",
+           "a full path into the old library is read as the same place in the new one; any other path is left alone");
+    check (p->loadLibraryPatch (newLibrary.getChildFile ("Mine").getChildFile ("My Old Sound.json")) && p->currentPatch().name == "My Old Sound", "and the old sound loads");
+    p.reset();
+    std::printf ("%s\n", failures == 0 ? "RENAME CHECK PASSED" : "RENAME CHECK FAILED");
+    return failures == 0 ? 0 : 1;
+}
+
 // What Life Speed costs and whether it keeps the pace it is asked for. Plays a held chord in real time
 // (blocks of audio at the rate a host asks for them, the keyframes made on Life's own thread between them)
 // at several speeds and prints, for each: the keyframes a second oscillator A's table was asked to go
@@ -900,7 +959,7 @@ static int lifeSpeed (const juce::File& file, int seconds, int block)
     using namespace stacks;
     if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
     {
-        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Cuttlefish sets up its library\n");
         return 2;
     }
     int failures = 0;
@@ -987,7 +1046,7 @@ static int lifeEars (const juce::File& file, int level, int seconds)
     using namespace stacks;
     if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
     {
-        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Cuttlefish sets up its library\n");
         return 2;
     }
     const auto patch = file.existsAsFile() ? Patch::fromJson (file.loadFileAsString()) : std::optional<Patch>();
@@ -1065,7 +1124,7 @@ static int reverbEars (const juce::File& file)
     using namespace stacks;
     if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
     {
-        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Cuttlefish sets up its library\n");
         return 2;
     }
     const auto patch = file.existsAsFile() ? Patch::fromJson (file.loadFileAsString()) : std::optional<Patch>();
@@ -1141,7 +1200,7 @@ static int markerCheck (const juce::File& pictures)
     using namespace stacks;
     if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
     {
-        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Cuttlefish sets up its library\n");
         return 2;
     }
     int failures = 0;
@@ -1330,7 +1389,7 @@ static int waveMotion (const juce::File& file, int level, int seconds)
     using namespace stacks;
     if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
     {
-        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Cuttlefish sets up its library\n");
         return 2;
     }
     int failures = 0;
@@ -1438,7 +1497,7 @@ static int keysCheck()
     using namespace stacks;
     if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
     {
-        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Cuttlefish sets up its library\n");
         return 2;
     }
     int failures = 0;
@@ -1554,7 +1613,7 @@ static int keysCheck()
 
 int main (int argc, char** argv)
 {
-    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check" && juce::String (argv[1]) != "--wave-motion" && juce::String (argv[1]) != "--life-speed"))
+    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check" && juce::String (argv[1]) != "--wave-motion" && juce::String (argv[1]) != "--life-speed" && juce::String (argv[1]) != "--rename-check"))
     {
         std::printf ("usage: StacksUiKit <output directory> [scale] [preset.json]   (screens labeled with skin file names)\n"
                      "       StacksUiKit --export-skin <output directory> [scale]\n"
@@ -1567,6 +1626,7 @@ int main (int argc, char** argv)
                      "       StacksUiKit --marker-check [folder for pictures] (everything Life is moving is drawn in Life's green, and nothing else; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --wave-motion [patch.json] [level] [seconds]                     (how smoothly a wave display follows a table Life is reshaping; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-knobs <patch.json> [level] [seconds]                      (where Life takes each of its knobs, and how fast LFO 1 and 2 really ran; needs CFFIXED_USER_HOME too)\n"
+                     "       StacksUiKit --rename-check                       (the folders a copy called Stacks left are carried over to the new name; needs CFFIXED_USER_HOME set to an EMPTY folder)\n"
                      "       StacksUiKit --life-speed [patch.json] [seconds each] [block]                 (Life Speed in real time: the pace it keeps, what it costs, whether it clicks; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-ears <patch.json> [level] [seconds]                       (how far the sound leans to one ear with Life on, with each effect taken out in turn; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --reverb-ears <patch.json>                                       (the reverb's level in each ear, a held note at a time; needs CFFIXED_USER_HOME too)\n"
@@ -1591,6 +1651,8 @@ int main (int argc, char** argv)
     if (juce::String (argv[1]) == "--wave-motion")
         return waveMotion (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File(), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
                            argc > 4 ? juce::String (argv[4]).getIntValue() : 60);
+    if (juce::String (argv[1]) == "--rename-check")
+        return renameCheck();
     if (juce::String (argv[1]) == "--life-speed")
         return lifeSpeed (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File(), argc > 3 ? juce::String (argv[3]).getIntValue() : 6,
                           argc > 4 ? juce::String (argv[4]).getIntValue() : 512);

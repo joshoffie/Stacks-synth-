@@ -1,4 +1,4 @@
-// Stacks engine-side tests: wavetable design, patch JSON, the tuning guard,
+// Cuttlefish engine-side tests: wavetable design, patch JSON, the tuning guard,
 // the AI grammar/prompt and both generators (the AI one through a fake model).
 // Built as the StacksTests console app; exits non-zero on any failure.
 
@@ -1182,7 +1182,7 @@ namespace bench
     int rawViolations()
     {
         const auto text = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                              .getChildFile ("Application Support/Stacks/last-ai-reply.txt").loadFileAsString();
+                              .getChildFile ("Application Support/Cuttlefish/last-ai-reply.txt").loadFileAsString();
         auto parsed = juce::JSON::parse (text.upToFirstOccurrenceOf ("----- ERROR -----", false, false));
         auto* root = parsed.getDynamicObject();
         if (root == nullptr) return 0;
@@ -3053,7 +3053,7 @@ static juce::String buildRatingsReport (const std::vector<juce::File>& files, in
 static int ratingsReport (const juce::StringArray& args)
 {
     juce::StringArray places = args;
-    if (places.isEmpty()) places.add (juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Stacks Patches").getChildFile ("Taste").getFullPathName());
+    if (places.isEmpty()) places.add (juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Cuttlefish Patches").getChildFile ("Taste").getFullPathName());
     std::vector<juce::File> files;
     for (const auto& place : places)
     {
@@ -3485,7 +3485,7 @@ int main (int argc, char** argv)
     {
         // `--taste [folder]`: what a player's ratings have taught their copy, in the words the pill and Settings use, plus the numbers.
         const auto folder = argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[2]))
-                                     : juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Stacks Patches").getChildFile ("Taste");
+                                     : juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Cuttlefish Patches").getChildFile ("Taste");
         const auto t = TasteProfile::fromFolder (folder);
         std::printf ("%s\n%s\n", folder.getFullPathName().toRawUTF8(), t.summary().toRawUTF8());
         for (const auto& a : t.avoids)
