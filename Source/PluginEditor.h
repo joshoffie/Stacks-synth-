@@ -36,7 +36,9 @@ public:
     // the StacksUiKit tool; the editor ends up back on Home.
     void renderScreens (const juce::File& directory, float scale, bool annotate = true);
     void showHomeResults() { homeView.showResults(); }   // tools: the five-sounds screen
-    void showSynth (int view = -1) { setHome (false); synthPanel.setView (view); }   // tools: the synth screen (-1: every section)
+    void showSynth (int view = -1) { setHome (false); synthPanel.setView (view); }   // tools: the advanced screen (-1: every section)
+    void showSimple() { setHome (true); }                                            // tools: the simple screen
+    HomeView& simpleScreen() { return homeView; }                                    // tools
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -55,7 +57,7 @@ private:
     SynthPanel synthPanel;
     LabPanel labPanel;
     HomeView homeView;
-    juce::TextButton modeButton;   // Home <-> Synth
+    juce::TextButton simpleButton { "Simple" }, advancedButton { "Advanced" };   // the two screens over one sound
     bool showingHome = true;
     void setHome (bool);
     void maybeStartTour();                 // the first visit to a screen gets its short tour

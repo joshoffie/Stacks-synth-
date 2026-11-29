@@ -1,6 +1,8 @@
 #include "HomeView.h"
+#include "Life.h"
 #include "Skin.h"
 #include "StacksLookAndFeel.h"
+#include "Taste.h"
 
 namespace stacks
 {
@@ -18,6 +20,8 @@ namespace
         { "Texture", "atmospheres, noise, drones",           0xff9ad17b },
     };
 
+    constexpr int kSidebarW = 214, kPanelW = 372, kGap = 14, kGutter = 34, kStepH = 30, kSoundRow = 28;
+
     class PressHandler : public juce::AccessibilityHandler
     {
     public:
@@ -29,34 +33,88 @@ namespace
     private:
         juce::String titleText;
     };
+
+    // The kind a saved sound says it is, read from the top of its file without parsing the whole of it
+    // (a preset carries its family tree, and a list of a few hundred should open at once).
+    juce::String kindWrittenIn (const juce::File& file)
+    {
+        juce::FileInputStream in (file);
+        if (! in.openedOk())
+            return {};
+        char head[1601] {};
+        const auto got = in.read (head, 1600);
+        const auto text = juce::String::fromUTF8 (head, (int) juce::jmax ((juce::int64) 0, (juce::int64) got));
+        const int at = text.indexOf ("\"category\"");
+        if (at < 0)
+            return {};
+        const auto rest = text.substring (at + 10).fromFirstOccurrenceOf (":", false, false).fromFirstOccurrenceOf ("\"", false, false);
+        return rest.upToFirstOccurrenceOf ("\"", false, false);
+    }
+
+    // The parts of the library that hold something other than sounds.
+    bool holdsNoSounds (const juce::File& folderOrFile, const juce::File& root)
+    {
+        for (const char* name : { "Samples", "Taste", "skin" })
+            if (folderOrFile == root.getChildFile (name) || folderOrFile.isAChildOf (root.getChildFile (name))) return true;
+        return folderOrFile.getFileName() == "theme.json" || folderOrFile.getFileName() == "skin.json";
+    }
+
+    void quiet (juce::Button& b)   // a click plays no part in where the computer keyboard's notes go
+    {
+        b.setWantsKeyboardFocus (false);
+        b.setMouseClickGrabsKeyboardFocus (false);
+    }
 }
 
 //==============================================================================
-HomeView::Tile::Tile (const juce::String& n, const juce::String& b, juce::Colour c) : name (n), blurb (b), colour (c)
+// A button for one kind of sound.
+class HomeView::Tile : public juce::Component,
+                       public juce::SettableTooltipClient
 {
-    setMouseCursor (juce::MouseCursor::PointingHandCursor);
-}
+public:
+    Tile (const juce::String& n, const juce::String& b, juce::Colour c) : name (n), blurb (b), colour (c)
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setTooltip ("Five new " + n.toLowerCase() + " sounds: " + b);
+        setTitle ("Make " + n + " sounds");
+    }
 
-void HomeView::Tile::paint (juce::Graphics& g)
-{
-    auto r = getLocalBounds().toFloat().reduced (2.0f);
-    paintTileFace (g, r, colour, hover, name);
-    g.setColour (colours::text);
-    g.setFont (StacksLookAndFeel::font (22.0f, true));
-    g.drawText (name, r.reduced (16.0f).withTrimmedTop (28.0f), juce::Justification::topLeft);
-    g.setColour (colours::muted);
-    g.setFont (StacksLookAndFeel::font (12.5f));
-    g.drawFittedText (blurb, r.reduced (16.0f).withTrimmedTop (58.0f).toNearestInt(), juce::Justification::topLeft, 2);
-}
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (2.0f);
+        g.setOpacity (isEnabled() ? 1.0f : 0.45f);
+        paintTileFace (g, r, colour, (hover && isEnabled()) || chosen, name, true);
+        g.setColour (colours::text.withAlpha (isEnabled() ? 1.0f : 0.45f));
+        g.setFont (StacksLookAndFeel::font (juce::jmin (17.0f, r.getHeight() * 0.27f), true));
+        g.drawText (name, r.reduced (12.0f, 8.0f), juce::Justification::bottomLeft, true);
+    }
 
-// The tile without its words: a skin paints it in white and the kind's colour tints it.
-void HomeView::paintTileFace (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour, bool hover, const juce::String& kind)
+    void mouseEnter (const juce::MouseEvent&) override { hover = true; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override  { hover = false; repaint(); }
+    void mouseDown (const juce::MouseEvent&) override  { if (isEnabled() && onClick) onClick(); }
+    void enablementChanged() override                   { repaint(); }
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
+    {
+        return std::make_unique<PressHandler> (*this, "Make " + name + " sounds", [this] { if (isEnabled() && onClick) onClick(); });
+    }
+
+    std::function<void()> onClick;
+    juce::String name, blurb;
+    juce::Colour colour;
+    bool hover = false, chosen = false;   // chosen: the kind being grown, or grown last
+};
+
+// The tile without its words: a skin paints it in white and the kind's colour tints it. A compact tile
+// (the simple screen's row of seven) keeps the skin's corners and stretches only its middle.
+void HomeView::paintTileFace (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour, bool hover, const juce::String& kind, bool compact)
 {
     // "tile-pad" (exact, per kind) wins over "tile" (painted white, tinted with the kind's colour).
     const auto exact = "tile-" + kind.toLowerCase();
     if (kind.isNotEmpty() && skin::has (exact))
     {
-        skin::drawStretched (g, hover && skin::has (exact + "-hover") ? exact + "-hover" : exact, r);
+        const auto piece = hover && skin::has (exact + "-hover") ? exact + "-hover" : exact;
+        if (compact) skin::drawNine (g, piece, r, juce::jmin (26.0f, r.getHeight() * 0.45f));
+        else         skin::drawStretched (g, piece, r);
         return;
     }
     if (skin::has ("tile"))
@@ -65,88 +123,204 @@ void HomeView::paintTileFace (juce::Graphics& g, juce::Rectangle<float> r, juce:
         return;
     }
     // A soft shadow, a graphite gradient, a tint of the kind's colour in the corner, a glow when hovered.
+    const float corner = compact ? 9.0f : 12.0f, dot = compact ? 8.0f : 10.0f, inset = compact ? 12.0f : 16.0f;
     g.setColour (juce::Colours::black.withAlpha (0.35f));
-    g.fillRoundedRectangle (r.translated (0.0f, 3.0f), 12.0f);
+    g.fillRoundedRectangle (r.translated (0.0f, 3.0f), corner);
     juce::ColourGradient grad (colours::card.brighter (hover ? 0.16f : 0.08f), r.getX(), r.getY(), colours::card.darker (0.12f), r.getX(), r.getBottom(), false);
     g.setGradientFill (grad);
-    g.fillRoundedRectangle (r, 12.0f);
+    g.fillRoundedRectangle (r, corner);
     {
         juce::ColourGradient tint (colour.withAlpha (hover ? 0.22f : 0.12f), r.getX(), r.getY(), colour.withAlpha (0.0f), r.getX() + r.getWidth() * 0.6f, r.getY() + r.getHeight() * 0.8f, true);
         g.setGradientFill (tint);
-        g.fillRoundedRectangle (r, 12.0f);
+        g.fillRoundedRectangle (r, corner);
     }
     g.setColour (colour.withAlpha (hover ? 0.95f : 0.45f));
-    g.drawRoundedRectangle (r.reduced (0.5f), 12.0f, hover ? 1.6f : 1.0f);
+    g.drawRoundedRectangle (r.reduced (0.5f), corner, hover ? 1.6f : 1.0f);
     g.setColour (colour);
-    g.fillEllipse (r.getX() + 16.0f, r.getY() + 16.0f, 10.0f, 10.0f);
+    g.fillEllipse (r.getX() + inset, r.getY() + inset, dot, dot);
     if (hover)
     {
         g.setColour (colour.withAlpha (0.35f));
-        g.fillEllipse (r.getX() + 11.0f, r.getY() + 11.0f, 20.0f, 20.0f);
+        g.fillEllipse (r.getX() + inset - dot * 0.5f, r.getY() + inset - dot * 0.5f, dot * 2.0f, dot * 2.0f);
     }
-}
-
-std::unique_ptr<juce::AccessibilityHandler> HomeView::Tile::createAccessibilityHandler()
-{
-    return std::make_unique<PressHandler> (*this, "Make " + name + " sounds", [this] { if (onClick) onClick(); });
 }
 
 //==============================================================================
-HomeView::HomeView (StacksAudioProcessor& p) : processor (p), lifeSwitch (p.apvts, false), tree (p, 1.1f)
+// The player's sounds as a plain list: a dot in the colour of its kind and its name. One click plays it.
+class HomeView::SoundList : public juce::Component,
+                            public juce::SettableTooltipClient
 {
+public:
+    struct Entry { juce::File file; juce::String name, kind; juce::Colour colour; };
+
+    explicit SoundList (HomeView& o) : owner (o) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+
+    void setEntries (std::vector<Entry> e, int width)
+    {
+        entries = std::move (e);
+        hover = -1;
+        setSize (width, juce::jmax (1, (int) entries.size() * kSoundRow));
+        repaint();
+    }
+
+    int rowAt (juce::Point<int> p) const
+    {
+        const int row = p.y / kSoundRow;
+        return p.y >= 0 && row < (int) entries.size() ? row : -1;
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto loaded = owner.processor.currentPatchFile();
+        const bool flashing = owner.keptName.isNotEmpty() && juce::Time::getMillisecondCounter() - owner.keptAtMs < 1600;
+        const auto clip = g.getClipBounds();
+        for (int i = juce::jmax (0, clip.getY() / kSoundRow); i < (int) entries.size() && i * kSoundRow < clip.getBottom(); ++i)
+        {
+            const auto& e = entries[(size_t) i];
+            auto row = juce::Rectangle<int> (0, i * kSoundRow, getWidth(), kSoundRow).reduced (2, 1);
+            const bool playing = e.file.getFullPathName() == loaded;
+            const bool kept = flashing && e.name == owner.keptName;
+            if (playing || kept || i == hover)
+            {
+                g.setColour (kept ? colours::accent.withAlpha (0.28f) : playing ? colours::accentDim : colours::card.brighter (0.06f));
+                g.fillRoundedRectangle (row.toFloat(), 5.0f);
+            }
+            g.setColour (e.colour);
+            g.fillEllipse ((float) row.getX() + 8.0f, (float) row.getCentreY() - 4.0f, 8.0f, 8.0f);
+            g.setColour (playing || kept ? colours::text : colours::text.withAlpha (0.82f));
+            g.setFont (StacksLookAndFeel::font (13.0f, playing));
+            g.drawText (e.name, row.withTrimmedLeft (24).withTrimmedRight (6), juce::Justification::centredLeft, true);
+        }
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int row = rowAt (e.getPosition());
+        if (row != hover) { hover = row; setTooltip (row >= 0 ? "Play " + entries[(size_t) row].name : juce::String()); repaint(); }
+    }
+    void mouseExit (const juce::MouseEvent&) override { if (hover != -1) { hover = -1; repaint(); } }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        // a click, not the end of a scroll drag
+        if (e.mouseWasDraggedSinceMouseDown())
+            return;
+        const int row = rowAt (e.getPosition());
+        if (row >= 0) owner.pickListedSound (row);
+    }
+
+    std::vector<Entry> entries;
+
+private:
+    HomeView& owner;
+    int hover = -1;
+};
+
+//==============================================================================
+HomeView::HomeView (StacksAudioProcessor& p)
+    : processor (p), tree (p, 1.15f), lifeSwitch (p.apvts, false), lifeSpeed (p.apvts, spec (P::life_speed))
+{
+    // ---- the middle -----------------------------------------------------------
     for (const auto& k : kKinds)
     {
         auto tile = std::make_unique<Tile> (k.name, k.blurb, juce::Colour (k.colour));
-        tile->onClick = [this, name = juce::String (k.name), t = tile.get()] { showKindMenu (name, *t); };
+        tile->onClick = [this, name = juce::String (k.name)] { pick (name); };
         addAndMakeVisible (*tile);
         tiles.push_back (std::move (tile));
     }
-    growButton.setTooltip ("Five new sounds that grow out of the one you picked");
+    addChildComponent (tree);
+    tree.onSelectionChanged = [this] { refresh(); };
+
     growButton.setColour (juce::TextButton::buttonColourId, colours::accent.withAlpha (0.85f));
     growButton.setColour (juce::TextButton::textColourOffId, colours::background);
     growButton.onClick = [this] { grow(); };
-    addChildComponent (growButton);
-
-    backButton.setTooltip ("Back to the kinds of sound");
-    backButton.onClick = [this]
-    {
-        if (processor.lab().generating) { processor.cancelGeneration(); return; }   // "Stop": keep what has landed
-        stage = Stage::pick; note.clear(); refresh();
-    };
-    addChildComponent (backButton);
-    addChildComponent (lifeSwitch);
-    lifeSwitch.enableFreeze ([this] { return processor.lifeFrozen(); }, [this] (bool on) { processor.setLifeFrozen (on); });
-    addChildComponent (tree);
-    mixLabel.setFont (StacksLookAndFeel::font (12.5f));
-    mixLabel.setColour (juce::Label::textColourId, colours::text);
-    addChildComponent (mixLabel);
-    clearMixButton.setTooltip ("Empty the mix");
-    clearMixButton.onClick = [this] { tree.clearSelection(); };
-    addChildComponent (clearMixButton);
-    tree.onSelectionChanged = [this] { refresh(); };
-
-    saveButton.setTooltip ("Save the sound you are hearing: pick a folder and a name");
-    saveButton.onClick = [this] { if (onSave) onSave(); };
-    addChildComponent (saveButton);
-
-    openSynthButton.setTooltip ("The full synth, for dialling this sound in by hand");
-    openSynthButton.onClick = [this] { if (onOpenSynth) onOpenSynth(); };
-    addChildComponent (openSynthButton);
+    addAndMakeVisible (growButton);
 
     for (auto* b : { &closeButton, &mediumButton, &farButton })
     {
         b->setClickingTogglesState (true);
         b->setRadioGroupId (77);
         b->setColour (juce::TextButton::buttonOnColourId, colours::accentDim);
-        addChildComponent (*b);
+        addAndMakeVisible (*b);
     }
-    closeButton.setTooltip ("Small steps: siblings of the sound");
-    mediumButton.setTooltip ("Clear changes, same family");
-    farButton.setTooltip ("Big leaps: cousins rather than siblings");
-    closeButton.onClick  = [this] { setVariation (0.3f); };
-    mediumButton.onClick = [this] { setVariation (0.55f); };
-    farButton.onClick    = [this] { setVariation (0.8f); };
+    closeButton.setTooltip ("The next five stay close to this sound: brothers and sisters");
+    mediumButton.setTooltip ("The next five are clearly different, but the same family");
+    farButton.setTooltip ("The next five take big leaps: cousins rather than brothers and sisters");
+    closeButton.onClick  = [this] { variation = 0.3f; };
+    mediumButton.onClick = [this] { variation = 0.55f; };
+    farButton.onClick    = [this] { variation = 0.8f; };
     mediumButton.setToggleState (true, juce::dontSendNotification);
+
+    mixLabel.setFont (StacksLookAndFeel::font (12.5f));
+    mixLabel.setColour (juce::Label::textColourId, colours::text);
+    mixLabel.setMinimumHorizontalScale (0.8f);
+    addChildComponent (mixLabel);
+    clearMixButton.setTooltip ("Empty the mix");
+    clearMixButton.onClick = [this] { tree.clearSelection(); };
+    addChildComponent (clearMixButton);
+
+    // ---- the left ---------------------------------------------------------------
+    keepButton.setTooltip ("Keep the sound you are hearing: it goes into My sounds, and it is there every time you come back");
+    keepButton.setColour (juce::TextButton::buttonColourId, colours::accentDim);
+    keepButton.onClick = [this] { keepThisSound(); };
+    addAndMakeVisible (keepButton);
+    for (auto* b : { &mineTab, &startersTab })
+    {
+        styleAsTab (*b);
+        b->setColour (juce::TextButton::buttonOnColourId, colours::accent);
+        addAndMakeVisible (*b);
+    }
+    mineTab.setTooltip ("The sounds you kept, newest first");
+    startersTab.setTooltip ("Sounds that come with Cuttlefish, to play or to grow from");
+    mineTab.onClick = [this] { showStarters (false); };
+    startersTab.onClick = [this] { showStarters (true); };
+    mineTab.setToggleState (true, juce::dontSendNotification);
+    sounds = std::make_unique<SoundList> (*this);
+    soundsViewport.setViewedComponent (sounds.get(), false);
+    soundsViewport.setScrollBarsShown (true, false);
+    soundsViewport.setScrollBarThickness (6);
+    addAndMakeVisible (soundsViewport);
+
+    // ---- the right ----------------------------------------------------------------
+    struct Dial { P param; const char* caption; juce::Colour colour; const char* tip; };
+    const Dial wanted[] = {
+        { P::macro1,      "Bright",   colours::rowFilter,   "Darker to the left, brighter to the right" },
+        { P::macro2,      "Movement", colours::rowMovement, "Still to the left, more motion to the right" },
+        { P::macro3,      "Grit",     colours::rowShape,    "Clean to the left, dirt and edge to the right" },
+        { P::reverb_mix,  "Reverb",   colours::rowSpace,    "No room to the left, a big room to the right" },
+        { P::delay_mix,   "Delay",    colours::rowSpace,    "No echoes to the left, more echoes to the right" },
+        { P::master_gain, "Volume",   colours::rowMacro,    "Quieter to the left, louder to the right" },
+    };
+    for (const auto& d : wanted)
+    {
+        auto knob = std::make_unique<ParamKnob> (p.apvts, spec (d.param));
+        knob->setAccent (d.colour);
+        knob->setLarge (true);
+        knob->setCaption (d.caption);
+        knob->setTitle (d.caption);
+        knob->setHelpText (d.tip);
+        addAndMakeVisible (*knob);
+        dials.push_back (std::move (knob));
+    }
+    pluckButton.setTooltip ("Make it a pluck: every note starts at once and rings out short");
+    padButton.setTooltip ("Make it a pad: every note swells in slowly, holds, and fades out long");
+    pluckButton.onClick = [this] { makeItA ("pluck"); };
+    padButton.onClick = [this] { makeItA ("pad"); };
+    addAndMakeVisible (pluckButton);
+    addAndMakeVisible (padButton);
+
+    addAndMakeVisible (lifeSwitch);
+    lifeSwitch.enableFreeze ([this] { return processor.lifeFrozen(); }, [this] (bool on) { processor.setLifeFrozen (on); });
+    lifeSpeed.setAccent (colours::life);
+    lifeSpeed.setCaption ("Speed");
+    lifeSpeed.setAlpha ((int) p.apvts.getRawParameterValue (paramId (P::life))->load() > 0 ? 1.0f : 0.45f);
+    addAndMakeVisible (lifeSpeed);
+
+    openSynthButton.setTooltip ("The advanced screen: the same sound, with every knob");
+    openSynthButton.onClick = [this] { if (onOpenSynth) onOpenSynth(); };
+    addAndMakeVisible (openSynthButton);
+
+    for (auto* b : { &growButton, &closeButton, &mediumButton, &farButton, &clearMixButton, &keepButton, &mineTab, &startersTab, &pluckButton, &padButton, &openSynthButton })
+        quiet (*b);
 
     processor.labBroadcaster.addChangeListener (this);
     refresh();
@@ -156,577 +330,503 @@ HomeView::~HomeView()
 {
     processor.labBroadcaster.removeChangeListener (this);
     stopTimer();
+    soundsViewport.setViewedComponent (nullptr, false);
 }
 
-void HomeView::setVariation (float v)
+juce::Colour HomeView::kindColour (const juce::String& kindOrCategory) const
 {
-    variation = v;
+    for (const auto& k : kKinds) if (kindOrCategory == k.name) return juce::Colour (k.colour);
+    const auto kind = tasteKind (kindOrCategory);
+    for (const auto& k : kKinds) if (kind == juce::String (k.name).toLowerCase()) return juce::Colour (k.colour);
+    if (kind == "drone") return juce::Colour (0xff9ad17b);   // with the textures
+    return colours::muted;
 }
 
-juce::Colour HomeView::kindColour (const juce::String& kind) const
+bool HomeView::showingResults() const noexcept
 {
-    for (const auto& k : kKinds) if (kind == k.name) return juce::Colour (k.colour);
-    return colours::accent;
+    const auto& lab = processor.lab();
+    return ! lab.candidates.empty() || ! lab.history.empty();
 }
 
-// Start fresh, or start from a preset of this kind and grow from it.
-void HomeView::showKindMenu (const juce::String& kind, Tile& tile)
+ParamKnob* HomeView::dial (int paramIndex)
 {
-    if (processor.isBusy())
-        return;
-    juce::PopupMenu menu;
-    menu.addItem (1, "Start fresh: five new " + kind.toLowerCase() + " sounds");
-    juce::PopupMenu presets;
-    juce::Array<juce::File> files;
-    const auto root = StacksAudioProcessor::libraryRoot();
-    juce::StringArray folders { kind };
-    if (kind == "Texture") folders.add ("Drone");
-    for (const auto& folder : folders)
-    {
-        files.addArray (root.getChildFile ("Factory").getChildFile (folder).findChildFiles (juce::File::findFiles, false, "*.json"));
-        files.addArray (root.getChildFile ("My Sounds").findChildFiles (juce::File::findFiles, false, "*.json"));
-    }
-    files.sort();
-    int id = 100;
-    for (const auto& f : files)
-    {
-        if (id >= 100 + 40) break;
-        presets.addItem (id++, f.getFileNameWithoutExtension());
-    }
-    if (files.isEmpty()) presets.addItem (99, "(no " + kind.toLowerCase() + " presets in the library yet)", false);
-    menu.addSubMenu ("Start from a preset and grow it", presets);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&tile).withMinimumWidth (260),
-                        [this, kind, files] (int result)
-                        {
-                            if (result == 1) pick (kind);
-                            else if (result >= 100 && result - 100 < files.size()) growFromPreset (files[result - 100]);
-                        });
+    if (lifeSpeed.parameterIndex() == paramIndex) return &lifeSpeed;
+    for (auto& d : dials) if (d->parameterIndex() == paramIndex) return d.get();
+    return nullptr;
 }
 
-void HomeView::growFromPreset (const juce::File& file)
-{
-    if (! processor.loadLibraryPatch (file))
-    {
-        pickNote = "Couldn't open \"" + file.getFileNameWithoutExtension() + "\" - the file isn't a readable preset.";
-        repaint();
-        return;
-    }
-    note.clear();
-    pickNote.clear();
-    growthSeed = (int) (juce::Time::getMillisecondCounter() & 0x7fff) + 1;
-    anim = 0.0f;
-    falling.clear();
-    seedName = processor.currentPatchName();
-    seedStyle = GardenView::styleFor (processor.currentPatch(), processor.builtInWavetables(), true);
-    stage = Stage::growing;
-    processor.requestEvolve ("", variation);
-    refresh();
-}
-
-juce::Rectangle<int> HomeView::tourArea (const juce::String& what) const
-{
-    juce::Rectangle<int> r;
-    auto unite = [&r] (juce::Rectangle<int> b) { r = r.isEmpty() ? b : r.getUnion (b); };
-    if (what == "tiles")          for (const auto& t : tiles) unite (t->getBounds());
-    else if (what == "blocks")    r = getLocalArea (&tree, tree.blocksArea());
-    else if (what == "variation") { unite (closeButton.getBounds()); unite (mediumButton.getBounds()); unite (farButton.getBounds()); }
-    else if (what == "grow")      r = growButton.getBounds();
-    else if (what == "save")      r = saveButton.getBounds();
-    else if (what == "open")      r = openSynthButton.getBounds();
-    else if (what == "life")      r = lifeSwitch.getBounds();
-    return r;
-}
-
-std::vector<std::pair<juce::String, juce::Rectangle<int>>> HomeView::skinPieces() const
-{
-    std::vector<std::pair<juce::String, juce::Rectangle<int>>> out;
-    if (stage == Stage::pick)
-    {
-        if (! tiles.empty()) out.emplace_back ("tile-" + tiles.front()->name.toLowerCase() + ".png", tiles.front()->getBounds());
-        return out;
-    }
-    for (const auto& p : tree.skinPieces()) out.emplace_back (p.first, getLocalArea (&tree, p.second));
-    return out;
-}
-
+//==============================================================================
+// Step 1: a kind. A new sound's tree starts here.
 void HomeView::pick (const juce::String& kind)
 {
     if (processor.isBusy())
         return;
     category = kind;
     note.clear();
-    pickNote.clear();
-    processor.startFreshTree();   // a new sound: its tree starts here
-    growthSeed = (int) (juce::Time::getMillisecondCounter() & 0x7fff) + 1;
-    anim = 0.0f;
-    falling.clear();
-    seedName = kind;
-    seedStyle = GardenView::styleFor (processor.currentPatch(), processor.builtInWavetables(), true);
-    for (const auto& k : kKinds)
-        if (kind == k.name) seedStyle.colour = juce::Colour (k.colour);   // the slab wears the kind's colour
-    stage = Stage::growing;
+    processor.startFreshTree();
     processor.requestFromKind (kind);
     refresh();
 }
 
+// Step 3: five more like the one playing (or one that takes something from each sound in the mix).
+// While a batch is growing the same button stops it; what has landed stays.
 void HomeView::grow()
 {
-    const auto mix = tree.selection();
-    if (processor.isBusy() || (processor.lab().auditioned < 0 && mix.empty()))
+    if (processor.lab().generating) { processor.cancelGeneration(); return; }
+    if (processor.isBusy())
         return;
+    const auto mix = tree.selection();
     note.clear();
-    growthSeed = (int) (juce::Time::getMillisecondCounter() & 0x7fff) + 1;
-    anim = 0.0f;
-    seedName = processor.currentPatchName();
-    seedStyle = GardenView::styleFor (processor.currentPatch(), processor.builtInWavetables(), true);
-    stage = Stage::growing;
     if (mix.empty()) processor.requestEvolve ("", variation);
     else             processor.requestGrowFrom (mix, variation);
     tree.clearSelection();
     refresh();
 }
 
+void HomeView::makeItA (const juce::String& shape)
+{
+    processor.makeItA (shape);
+}
+
+//==============================================================================
+// My sounds. Everything in the library that is a sound and not one of the starters, newest first; or the
+// starters, kind by kind.
+void HomeView::rescanSounds()
+{
+    lastScanMs = juce::Time::getMillisecondCounter();
+    scanWanted = false;
+    const auto root = StacksAudioProcessor::libraryRoot();
+    const auto factory = root.getChildFile ("Factory");
+    juce::Array<juce::File> files;
+    if (starters)
+        files = factory.findChildFiles (juce::File::findFiles, true, "*.json");
+    else
+        for (const auto& f : root.findChildFiles (juce::File::findFiles, true, "*.json"))
+            if (! f.isAChildOf (factory) && ! holdsNoSounds (f, root)) files.add (f);
+
+    struct Found { SoundList::Entry entry; juce::int64 modified; int kindOrder; };
+    std::vector<Found> found;
+    for (const auto& f : files)
+    {
+        if (found.size() >= 500) break;
+        Found one;
+        one.entry.file = f;
+        one.entry.name = f.getFileNameWithoutExtension();
+        one.entry.kind = kindWrittenIn (f);
+        one.entry.colour = kindColour (one.entry.kind);
+        one.modified = f.getLastModificationTime().toMilliseconds();
+        one.kindOrder = 99;
+        const auto kind = tasteKind (one.entry.kind);
+        for (int k = 0; k < (int) std::size (kKinds); ++k)
+            if (kind == juce::String (kKinds[k].name).toLowerCase()) one.kindOrder = k;
+        found.push_back (std::move (one));
+    }
+    if (starters)
+        std::sort (found.begin(), found.end(), [] (const Found& a, const Found& b) { return a.kindOrder != b.kindOrder ? a.kindOrder < b.kindOrder : a.entry.name.compareIgnoreCase (b.entry.name) < 0; });
+    else
+        std::sort (found.begin(), found.end(), [] (const Found& a, const Found& b) { return a.modified != b.modified ? a.modified > b.modified : a.entry.name.compareIgnoreCase (b.entry.name) < 0; });
+
+    std::vector<SoundList::Entry> entries;
+    for (auto& f : found) entries.push_back (std::move (f.entry));
+    sounds->setEntries (std::move (entries), juce::jmax (10, soundsViewport.getMaximumVisibleWidth()));
+    mineTab.setToggleState (! starters, juce::dontSendNotification);
+    startersTab.setToggleState (starters, juce::dontSendNotification);
+    repaint (sidebarArea);
+}
+
+int HomeView::soundsListed() const                 { return (int) sounds->entries.size(); }
+juce::String HomeView::soundListed (int row) const { return row >= 0 && row < soundsListed() ? sounds->entries[(size_t) row].name : juce::String(); }
+
+void HomeView::showStarters (bool on)
+{
+    starters = on;
+    soundsViewport.setViewPosition (0, 0);
+    rescanSounds();
+}
+
+void HomeView::pickListedSound (int row)
+{
+    if (row < 0 || row >= soundsListed() || processor.isBusy())
+        return;
+    const auto file = sounds->entries[(size_t) row].file;
+    note.clear();
+    if (! processor.loadLibraryPatch (file))
+        note = "Couldn't open \"" + file.getFileNameWithoutExtension() + "\": the file isn't a sound that can be read.";
+    refresh();
+}
+
+// The playing sound goes into My sounds. One that is already there and has not been changed since is
+// not kept twice: its row lights up.
+void HomeView::keepThisSound()
+{
+    const juce::File already (processor.currentPatchFile());
+    const auto root = StacksAudioProcessor::libraryRoot();
+    juce::String kept;
+    if (already.existsAsFile() && already.isAChildOf (root) && ! already.isAChildOf (root.getChildFile ("Factory")) && ! processor.currentIsEdited())
+        kept = already.getFileNameWithoutExtension();
+    else
+    {
+        const auto file = processor.savePreset (processor.currentPatchName(), root.getChildFile ("My Sounds"), true);
+        if (file == juce::File())
+        {
+            note = "Couldn't keep it: the folder " + root.getChildFile ("My Sounds").getFullPathName() + " can't be written.";
+            refresh();
+            return;
+        }
+        kept = file.getFileNameWithoutExtension();
+    }
+    starters = false;
+    keptName = kept;
+    keptAtMs = juce::Time::getMillisecondCounter();
+    rescanSounds();
+    for (int i = 0; i < soundsListed(); ++i)   // the kept one in view
+        if (soundListed (i) == kept) { soundsViewport.setViewPosition (0, juce::jmax (0, i * kSoundRow - soundsViewport.getHeight() / 2)); break; }
+}
+
+//==============================================================================
 void HomeView::changeListenerCallback (juce::ChangeBroadcaster*)
 {
+    scanWanted = true;   // something was saved, loaded or grown: the list is looked at again (not on every change: see the timer)
     refresh();
+}
+
+void HomeView::visibilityChanged()
+{
+    if (isShowing() || isVisible())
+    {
+        scanWanted = true;
+        if (! isTimerRunning()) startTimerHz (30);
+    }
+    else
+        stopTimer();
 }
 
 void HomeView::refresh()
 {
     const auto& lab = processor.lab();
-    if (lab.generating || processor.isDownloading())
-    {
-        stage = Stage::growing;   // a download before the first batch shows as growing, with its progress
-        pickNote.clear();
-    }
-    else if (stage == Stage::growing)
-    {
-        stage = lab.candidates.empty() ? Stage::pick : Stage::results;
-        // nothing came: say why, if the status says something useful
-        const auto status = lab.status.toLowerCase();
-        pickNote = stage == Stage::pick && (status.contains ("fail") || status.contains ("couldn't") || status.contains ("cancel") || status.contains ("stopp") || status.contains ("didn't"))
-                 ? lab.status : juce::String();
-    }
-    else if (stage == Stage::results && lab.candidates.empty())
-        stage = Stage::pick;
+    const bool busy = processor.isBusy();
+    const bool anything = showingResults();
 
-    for (auto& t : tiles) t->setVisible (stage == Stage::pick);
-    tree.setVisible (stage != Stage::pick);
-    if (stage != Stage::pick) tree.refresh();
-    const bool results = stage == Stage::results;
+    // an attempt that brought nothing says why, if the status says something useful
+    if (! busy && ! anything && note.isEmpty())
+    {
+        const auto status = lab.status.toLowerCase();
+        if (status.contains ("fail") || status.contains ("couldn't") || status.contains ("cancel") || status.contains ("stopp") || status.contains ("didn't"))
+            note = lab.status;
+    }
+    if (busy || anything)
+        if (note.isNotEmpty() && ! note.startsWith ("Couldn't open") && ! note.startsWith ("Couldn't keep")) note.clear();
+
+    for (auto& t : tiles)
+    {
+        t->setEnabled (! busy);
+        const bool chosen = category == t->name && (busy || anything) && ! lab.seedIsPatch;
+        if (t->chosen != chosen) { t->chosen = chosen; t->repaint(); }
+    }
+    tree.setVisible (anything || busy);
+    if (tree.isVisible()) tree.refresh();
+
     const int mixed = (int) tree.selection().size();
     juce::StringArray mixNames;
     for (const auto& ref : tree.selection()) if (auto* p = processor.patchAt (ref.first, ref.second)) mixNames.add (p->name);
-    mixLabel.setText (mixed == 1 ? "In the mix: " + mixNames.joinIntoString (" + ") + ".  Add another with the + on a block, then Grow makes five sounds that take something from each."
+    mixLabel.setText (mixed == 1 ? "In the mix: " + mixNames.joinIntoString (" + ") + ".  Add another with the + on a block; Grow then takes something from each."
                                  : "In the mix: " + mixNames.joinIntoString (" + ") + ".  Grow makes five sounds that take something from each of them.", juce::dontSendNotification);
-    mixLabel.setVisible (results && mixed > 0);
-    clearMixButton.setVisible (results && mixed > 0);
-    growButton.setVisible (results);
-    growButton.setEnabled (results && (lab.auditioned >= 0 || mixed > 0));
-    growButton.setButtonText (mixed > 1 ? "Grow from these " + juce::String (mixed) : "Grow from this one");
-    growButton.setTooltip (mixed > 1 ? "Five new sounds that take something from each of the sounds you added with +"
-                                     : "Five new sounds based on the one you're hearing. Add more parents with the + on a block.");
-    saveButton.setVisible (results);
-    saveButton.setEnabled (results && lab.auditioned >= 0);
-    backButton.setVisible (stage != Stage::pick);
-    backButton.setButtonText (lab.generating ? "Stop" : "Start over");
-    backButton.setTooltip (lab.generating ? "Stop growing; the sounds that have landed stay" : "Back to the kinds of sound");
-    openSynthButton.setVisible (results);
-    for (auto* b : { &closeButton, &mediumButton, &farButton }) b->setVisible (results);
-    lifeSwitch.setVisible (results);
+    mixLabel.setVisible (mixed > 0 && ! busy);
+    clearMixButton.setVisible (mixed > 0 && ! busy);
 
-    if (stage == Stage::growing) { if (! isTimerRunning()) startTimerHz (30); }
-    else stopTimer();
-    resized();
+    growButton.setButtonText (lab.generating ? "Stop" : mixed > 1 ? "Grow five from these " + juce::String (mixed) : "Grow five more like this");
+    growButton.setTooltip (lab.generating ? "Stop growing; the sounds that have landed stay"
+                           : mixed > 1 ? "Five new sounds that take something from each of the sounds you added with +"
+                                       : "Five new sounds based on the one you are hearing. Add more parents with the + on a block.");
+    growButton.setEnabled (lab.generating || ! busy);
+    for (auto* b : { &closeButton, &mediumButton, &farButton }) b->setEnabled (! busy);
+
+    if (isVisible() && ! isTimerRunning()) startTimerHz (30);
+    layout();
     repaint();
 }
 
-juce::Rectangle<float> HomeView::stackArea() const
-{
-    auto r = getLocalBounds().reduced (24).toFloat();
-    r.removeFromTop (54.0f + 30.0f + 26.0f);
-    r.removeFromBottom (54.0f);
-    return r;
-}
-
-juce::Rectangle<float> HomeView::faceOf (const Falling& f, juce::Rectangle<float> area) const
-{
-    const float bw = blockWidth (area), bh = blockHeight (area);
-    const float w = bw * f.scale, hgt = bh * f.scale * f.squash;
-    return { f.x + (bw - w) * 0.5f, f.y + bh - hgt, w, hgt };
-}
-
-void HomeView::syncBlocks (bool settled)
-{
-    const auto& lab = processor.lab();
-    const auto area = stackArea();
-    while (falling.size() > lab.candidates.size()) falling.pop_back();
-    while (falling.size() < lab.candidates.size() && falling.size() < (size_t) StacksAudioProcessor::kAiPatchesPerBatch)
-    {
-        Falling f;
-        f.index = (int) falling.size();
-        const auto& patch = lab.candidates[(size_t) f.index];
-        f.name = patch.name;
-        f.style = GardenView::styleFor (patch, processor.builtInWavetables(), true);
-        const auto slot = slotFor (f.index, area);
-        f.x = slot.getX();
-        if (settled) { f.y = slot.getY(); f.landed = true; f.scale = 1.0f; f.age = 10.0f; }
-        else         { f.y = area.getY() - 160.0f; }
-        falling.push_back (f);
-    }
-    for (int i = 0; i < (int) falling.size(); ++i)   // names and looks follow the batch (a tweak renames, a morph recolours)
-    {
-        const auto& patch = lab.candidates[(size_t) i];
-        if (falling[(size_t) i].name != patch.name) { falling[(size_t) i].name = patch.name; falling[(size_t) i].style = GardenView::styleFor (patch, processor.builtInWavetables(), true); }
-    }
-}
-
-void HomeView::stepPhysics (float dt)
-{
-    const auto area = stackArea();
-    for (auto& f : falling)
-    {
-        f.age += dt;
-        const auto slot = slotFor (f.index, area);
-        f.x = slot.getX();
-        const float target = slot.getY();
-        if (! f.landed)
-        {
-            f.vy += 2600.0f * dt;                         // gravity
-            f.y += f.vy * dt;
-            f.scale += (1.06f - f.scale) * juce::jmin (1.0f, 7.0f * dt);   // grows in on the way down
-            if (f.y >= target)
-            {
-                f.y = target;
-                if (f.vy > 160.0f) { f.vy = -f.vy * 0.32f; f.squash = 0.82f; }   // bounce, squash
-                else { f.vy = 0.0f; f.landed = true; f.squash = 0.9f; }
-            }
-        }
-        else
-        {
-            f.y = target;
-            f.scale += (1.0f - f.scale) * juce::jmin (1.0f, 6.0f * dt);
-        }
-        f.squash += (1.0f - f.squash) * juce::jmin (1.0f, 10.0f * dt);
-    }
-}
-
+// Thirty times a second while the screen is up: the words of a growing batch, Life's marks on the dials,
+// and the list of sounds when something changed (at most twice a second, and not while a batch grows:
+// every setting the engine writes is a change).
 void HomeView::timerCallback()
 {
-    constexpr float dt = 1.0f / 30.0f;
-    anim += dt;
     const auto& lab = processor.lab();
-    const float p = lab.progress;
-    const int done = (int) lab.candidates.size();
-    const char* words = p < 0.0f ? "listening" : p < 0.3f ? "listening" : p < 0.6f ? "sketching" : p < 0.85f ? "shaping" : "tuning";
-    stageText = lab.generating ? juce::String (words) + "   " + juce::String (done) + " of " + juce::String (StacksAudioProcessor::kAiPatchesPerBatch) : juce::String();
-    if (! lab.generating)
-        stopTimer();
-    repaint();
-}
-
-void HomeView::BlockComp::paint (juce::Graphics& g)
-{
-    g.setOpacity (alpha);
-    GardenView::paintBlock (g, face, style, name, selected, hovered, index);
-}
-
-std::unique_ptr<juce::AccessibilityHandler> HomeView::BlockComp::createAccessibilityHandler()
-{
-    return std::make_unique<PressHandler> (*this, "Hear " + name, [this] { owner.processor.audition (index); });
-}
-
-// Each block component sits where its physics says, with room for the top and side faces.
-void HomeView::placeBlocks()
-{
-    const auto area = stackArea();
-    while (blockComps.size() < falling.size())
+    if (lab.generating || processor.isDownloading())
     {
-        auto b = std::make_unique<BlockComp> (*this);
-        addAndMakeVisible (*b);
-        blockComps.push_back (std::move (b));
+        const float p = lab.progress;
+        const char* words = p < 0.3f ? "listening" : p < 0.6f ? "sketching" : p < 0.85f ? "shaping" : "tuning";
+        const auto text = lab.generating ? juce::String (words) + "   " + juce::String ((int) lab.candidates.size()) + " of " + juce::String (StacksAudioProcessor::kAiPatchesPerBatch)
+                                           + (lab.liveWrites.isEmpty() ? juce::String() : "   " + lab.liveWrites[lab.liveWrites.size() - 1])
+                                         : juce::String();
+        if (text != stageText) { stageText = text; repaint (step2Row); }
     }
-    while (blockComps.size() > falling.size()) blockComps.pop_back();
-    const int selected = processor.lab().auditioned;
-    for (size_t i = 0; i < falling.size(); ++i)
+    else if (stageText.isNotEmpty()) { stageText.clear(); repaint (step2Row); }
+
+    // The dials Life is moving wear its colour, like the knobs of the advanced screen.
+    const bool lifeOn = (int) processor.apvts.getRawParameterValue (paramId (P::life))->load() > 0;
+    const bool live = ! processor.calmMode() && processor.audioRunning();
+    for (auto& d : dials)
     {
-        const auto& f = falling[i];
-        auto& b = *blockComps[i];
-        const auto face = faceOf (f, area);
-        const float depth = f.style.depth + 2.0f;
-        juce::Rectangle<float> bounds (face.getX() - 2.0f, face.getY() - depth, face.getWidth() + GardenView::kBlockSkew + 4.0f, face.getHeight() + depth + 2.0f);
-        b.setBounds (bounds.toNearestInt());
-        b.face = face.translated (-bounds.getX(), -bounds.getY()).translated ((float) bounds.toNearestInt().getX() - bounds.getX(), (float) bounds.toNearestInt().getY() - bounds.getY());
-        b.index = f.index;
-        b.style = f.style;
-        if (b.name != f.name) { b.name = f.name; b.setTitle ("Hear " + f.name); b.setTooltip (f.name); b.invalidateAccessibilityHandler(); }
-        b.alpha = juce::jmin (1.0f, f.age * 4.0f);
-        b.selected = f.index == selected;
-        b.setVisible (stage != Stage::pick);
-        b.repaint();
+        const bool byLife = lifeOn && processor.lifeMoves (d->parameterIndex());
+        d->setMovedByLife (byLife);
+        if (byLife && live) d->setLiveValue (processor.liveValue (d->parameterIndex())); else d->clearLiveValue();
+    }
+    lifeSpeed.setAlpha (lifeOn ? 1.0f : 0.45f);   // it does nothing while Life is off, and says so; it can still be set
+
+    const auto now = juce::Time::getMillisecondCounter();
+    if (scanWanted && ! lab.generating && now - lastScanMs > 500)
+        rescanSounds();
+    if (keptName.isNotEmpty())
+    {
+        if (now - keptAtMs >= 1600) keptName.clear();
+        sounds->repaint();
     }
 }
 
+//==============================================================================
+juce::Rectangle<int> HomeView::tourArea (const juce::String& what) const
+{
+    juce::Rectangle<int> r;
+    auto unite = [&r] (juce::Rectangle<int> b) { r = r.isEmpty() ? b : r.getUnion (b); };
+    if (what == "tiles")          for (const auto& t : tiles) unite (t->getBounds());
+    else if (what == "blocks")    r = showingResults() ? getLocalArea (&tree, tree.blocksArea()).getIntersection (treeArea) : treeArea;
+    else if (what == "variation") { unite (closeButton.getBounds()); unite (mediumButton.getBounds()); unite (farButton.getBounds()); }
+    else if (what == "grow")      r = growButton.getBounds();
+    else if (what == "dials")     r = dialsArea;
+    else if (what == "shape")     r = shapeRow;
+    else if (what == "life")      r = lifeArea;
+    else if (what == "sounds")    r = soundsArea;
+    else if (what == "keep")      r = keepButton.getBounds();
+    else if (what == "open")      r = openSynthButton.getBounds();
+    return r.isEmpty() ? treeArea : r;
+}
+
+std::vector<std::pair<juce::String, juce::Rectangle<int>>> HomeView::skinPieces() const
+{
+    std::vector<std::pair<juce::String, juce::Rectangle<int>>> out;
+    if (! tiles.empty()) out.emplace_back ("tile-" + tiles.front()->name.toLowerCase() + ".png", tiles.front()->getBounds());
+    if (tree.isVisible())
+        for (const auto& p : tree.skinPieces()) out.emplace_back (p.first, getLocalArea (&tree, p.second));
+    return out;
+}
+
+//==============================================================================
 void HomeView::resized()
 {
-    auto r = getLocalBounds().reduced (24);
-    r.removeFromTop (stage == Stage::pick ? 70 : 54);   // the heading, painted
+    layout();
+    if (! getLocalBounds().isEmpty())
+        rescanSounds();   // the player's sounds are there as soon as the screen is; the list is as wide as its column
+}
 
-    if (stage == Stage::pick)
-    {
-        if (pickNote.isNotEmpty()) r.removeFromTop (24);   // the note under the heading has its own line
-        const int cols = r.getWidth() > 900 ? 4 : 2, rows = ((int) tiles.size() + cols - 1) / cols;
-        const int gap = 14;
-        const int tileW = (r.getWidth() - gap * (cols - 1)) / cols;
-        const int tileH = juce::jmin (230, (r.getHeight() - gap * (rows - 1)) / rows);
-        for (int i = 0; i < (int) tiles.size(); ++i)
-            tiles[(size_t) i]->setBounds (r.getX() + (i % cols) * (tileW + gap), r.getY() + (i / cols) * (tileH + gap), tileW, tileH);
+void HomeView::layout()
+{
+    auto r = getLocalBounds();
+    if (r.isEmpty())
         return;
+    sidebarArea = r.removeFromLeft (kSidebarW);
+    r.removeFromLeft (kGap);
+    panelArea = r.removeFromRight (kPanelW);
+    r.removeFromRight (kGap);
+    middleArea = r;
+
+    // ---- the left: a title, Keep, the two tabs, the list
+    {
+        auto s = sidebarArea.reduced (10, 10);
+        s.removeFromTop (26);   // "My sounds", painted
+        keepButton.setBounds (s.removeFromTop (38));
+        s.removeFromTop (10);
+        auto tabs = s.removeFromTop (22);
+        mineTab.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2));
+        startersTab.setBounds (tabs);
+        s.removeFromTop (6);
+        soundsArea = s;
+        soundsViewport.setBounds (s);
     }
 
-    auto top = r.removeFromTop (30);
-    backButton.setBounds (top.removeFromLeft (110));
-    if (stage == Stage::results)
+    // ---- the middle: three steps down a line
     {
-        auto bottom = r.removeFromBottom (40);
+        auto m = middleArea;
+        step1Row = m.removeFromTop (kStepH);
+        auto tileRow = m.removeFromTop (72).withTrimmedLeft (kGutter);
+        const int gap = 8, n = (int) tiles.size();
+        const int tileW = n > 0 ? (tileRow.getWidth() - gap * (n - 1)) / n : 0;
+        for (int i = 0; i < n; ++i)
+            tiles[(size_t) i]->setBounds (tileRow.getX() + i * (tileW + gap), tileRow.getY(), tileW, tileRow.getHeight());
+        m.removeFromTop (12);
+        step2Row = m.removeFromTop (kStepH);
+        infoRow = m.removeFromTop (20).withTrimmedLeft (kGutter);
+        m.removeFromTop (4);
+
+        step3Row = m.removeFromBottom (44);
+        m.removeFromBottom (8);
         if (mixLabel.isVisible())
         {
-            auto tray = r.removeFromBottom (26);
+            auto tray = m.removeFromBottom (26).withTrimmedLeft (kGutter);
             clearMixButton.setBounds (tray.removeFromRight (64).reduced (0, 2));
             tray.removeFromRight (8);
             mixLabel.setBounds (tray);
         }
-        openSynthButton.setBounds (bottom.removeFromRight (150));
-        bottom.removeFromRight (10);
-        saveButton.setBounds (bottom.removeFromRight (110));
-        bottom.removeFromRight (16);
-        farButton.setBounds (bottom.removeFromRight (70));
-        mediumButton.setBounds (bottom.removeFromRight (80));
-        closeButton.setBounds (bottom.removeFromRight (70));
-        bottom.removeFromRight (16);
-        growButton.setBounds (bottom.removeFromRight (190));
-        lifeSwitch.setBounds (bottom.removeFromLeft (juce::jmin (298 + LifeSwitch::kFreezeWidth, bottom.getWidth() - 10)).reduced (0, 7));
+        treeArea = m.withTrimmedLeft (kGutter);
+        tree.setBounds (treeArea);
+
+        auto bar = step3Row.withTrimmedLeft (kGutter);
+        growButton.setBounds (bar.removeFromLeft (juce::jmin (270, bar.getWidth() / 2)).reduced (0, 3));
+        bar.removeFromLeft (150);   // "How different?", painted
+        for (auto* b : { &closeButton, &mediumButton, &farButton })
+            b->setBounds (bar.removeFromLeft (juce::jmin (84, juce::jmax (40, bar.getWidth() / 3))).reduced (1, 6));
     }
-    tree.setBounds (stackArea().toNearestInt());
+
+    // ---- the right: the dials, Pluck and Pad, Life
+    {
+        auto p = panelArea.reduced (14, 10);
+        p.removeFromTop (30);   // "Make it yours", painted
+        dialsArea = p.removeFromTop (2 * 124);
+        const int cols = 3, cellW = dialsArea.getWidth() / cols, cellH = dialsArea.getHeight() / 2;
+        for (int i = 0; i < (int) dials.size(); ++i)
+            dials[(size_t) i]->setBounds (dialsArea.getX() + (i % cols) * cellW, dialsArea.getY() + (i / cols) * cellH, cellW, cellH);
+        p.removeFromTop (10);
+        shapeRow = p.removeFromTop (64);
+        {
+            auto row = shapeRow.withTrimmedTop (24);   // "Make it a", painted above
+            const int w = (row.getWidth() - 10) / 2;
+            pluckButton.setBounds (row.removeFromLeft (w));
+            row.removeFromLeft (10);
+            padButton.setBounds (row);
+        }
+        p.removeFromTop (18);
+        openSynthButton.setBounds (p.removeFromBottom (36));
+        p.removeFromBottom (12);
+        lifeArea = p;
+        {
+            auto l = lifeArea;
+            l.removeFromTop (44);   // "Life" and what it does, painted
+            lifeSwitch.setBounds (l.removeFromTop (30));
+            l.removeFromTop (8);
+            lifeSpeed.setBounds (l.removeFromLeft (112).removeFromTop (juce::jmin (118, l.getHeight())));
+        }
+    }
+}
+
+void HomeView::paintStep (juce::Graphics& g, juce::Rectangle<int> row, int number, const juce::String& title, const juce::String& detail, juce::Colour detailColour) const
+{
+    // the number in a disc on the line that joins the steps
+    const auto disc = juce::Rectangle<float> (22.0f, 22.0f).withCentre ({ (float) row.getX() + 13.0f, (float) row.getCentreY() });
+    g.setColour (colours::accent);
+    g.fillEllipse (disc);
+    g.setColour (colours::background);
+    g.setFont (StacksLookAndFeel::font (13.0f, true));
+    g.drawText (juce::String (number), disc.toNearestInt(), juce::Justification::centred);
+
+    auto text = row.withTrimmedLeft (kGutter);
+    g.setColour (colours::text);
+    const auto titleFont = StacksLookAndFeel::font (17.0f, true);
+    g.setFont (titleFont);
+    const int titleW = juce::jmin (text.getWidth(), (int) std::ceil (juce::GlyphArrangement::getStringWidth (titleFont, title)) + 14);
+    g.drawText (title, text.removeFromLeft (titleW), juce::Justification::centredLeft, true);
+    if (detail.isNotEmpty())
+    {
+        g.setColour (detailColour);
+        g.setFont (StacksLookAndFeel::font (13.0f));
+        g.drawText (detail, text, juce::Justification::centredLeft, true);
+    }
 }
 
 void HomeView::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds().reduced (24);
-    g.setColour (colours::text);
-    if (stage == Stage::pick)
-    {
-        g.setFont (StacksLookAndFeel::font (30.0f, true));
-        g.drawText ("What kind of sound?", r.removeFromTop (40), juce::Justification::centredLeft);
-        g.setColour (colours::muted);
-        g.setFont (StacksLookAndFeel::font (14.0f));
-        g.drawText ("Pick one. You get five to play; grow the one you like.", r.removeFromTop (26), juce::Justification::centredLeft);
-        if (pickNote.isNotEmpty())
-        {
-            g.setColour (colours::accent);
-            g.setFont (StacksLookAndFeel::font (12.5f));
-            g.drawText (pickNote, r.removeFromTop (22), juce::Justification::centredLeft);
-        }
-        return;
-    }
-    g.setFont (StacksLookAndFeel::font (24.0f, true));
     const auto& lab = processor.lab();
-    const bool fromSeed = lab.seedIsPatch;
+    const bool busy = processor.isBusy();
+    const bool anything = showingResults();
     const bool preparing = processor.isDownloading() && ! lab.generating;
+
+    // ---- the left --------------------------------------------------------------
+    StacksLookAndFeel::drawCard (g, sidebarArea.toFloat(), 8.0f);
+    g.setColour (colours::text);
+    g.setFont (StacksLookAndFeel::font (16.0f, true));
+    g.drawText ("My sounds", sidebarArea.reduced (12, 10).removeFromTop (24), juce::Justification::centredLeft);
+    if (soundsListed() == 0)
+    {
+        g.setColour (colours::muted);
+        g.setFont (StacksLookAndFeel::font (12.5f));
+        g.drawFittedText (starters ? "No starter sounds are installed."
+                                   : "Nothing kept yet.\n\nWhen you hear a sound you like, press Keep this sound. It will be here every time you come back.",
+                          soundsArea.reduced (8, 10), juce::Justification::topLeft, 8);
+    }
+
+    // ---- the middle: 1, 2, 3 down a line ------------------------------------------
+    {
+        const float x = (float) middleArea.getX() + 13.0f;
+        g.setColour (colours::accent.withAlpha (0.35f));
+        g.fillRect (juce::Rectangle<float> (x - 1.0f, (float) step1Row.getCentreY(), 2.0f, (float) (step3Row.getCentreY() - step1Row.getCentreY())));
+    }
+    paintStep (g, step1Row, 1, "Pick a kind of sound", note.isNotEmpty() ? note : juce::String ("Five new ones grow below, just for you."), note.isNotEmpty() ? colours::accent : colours::muted);
+
     juce::StringArray mixNames;
     for (const auto& ref : lab.currentParents) if (auto* p = processor.patchAt (ref.first, ref.second)) mixNames.add (p->name);
     const juce::String mixText = mixNames.size() > 1 ? mixNames.joinIntoString (" + ") : juce::String();
-    const juce::String heading = preparing ? juce::String ("Getting Cuttlefish ready")
-                               : stage == Stage::growing ? (mixText.isNotEmpty() ? "Growing from " + mixText : fromSeed ? "Growing from \"" + lab.seed.name + "\"" : "Growing " + category.toLowerCase() + " sounds")
-                                                         : (mixText.isNotEmpty() ? "Grown from " + mixText : fromSeed ? "Grown from \"" + lab.seed.name + "\"" : "Five " + category.toLowerCase() + " sounds");
-    g.drawText (heading, r.removeFromTop (34), juce::Justification::centredLeft);
-    if (preparing)
-    {
-        g.setColour (colours::muted);
-        g.setFont (StacksLookAndFeel::font (12.5f));
-        g.drawText (lab.status.isNotEmpty() ? lab.status : juce::String ("Downloading the sound engine - this happens once"), r.removeFromTop (18), juce::Justification::centredLeft);
-        g.drawText ("Your " + category.toLowerCase() + " sounds grow as soon as it lands.", r.removeFromTop (18), juce::Justification::centredLeft);
-        return;
-    }
-    if (note.isNotEmpty())
-    {
-        g.setColour (colours::accent);
-        g.setFont (StacksLookAndFeel::font (12.5f));
-        g.drawText (note, r.removeFromTop (18), juce::Justification::centredLeft);
-    }
-    else
-    {
-        g.setColour (colours::muted);
-        g.setFont (StacksLookAndFeel::font (12.5f));
-        const juce::String line = lab.auditioned >= 0 && lab.auditioned < (int) lab.candidates.size()
-            ? lab.candidates[(size_t) lab.auditioned].name + ":  " + lab.candidates[(size_t) lab.auditioned].description.upToFirstOccurrenceOf (" (", false, false)
-            : juce::String ("Click a block to hear it, even while the rest are still growing. Play the keyboard. Then grow from it, save it, or open the synth.");
-        g.drawText (line, r.removeFromTop (18), juce::Justification::centredLeft);
-    }
-    // the stage words and the live ticker sit above the tree while a batch grows
-    if (stage == Stage::growing)
-    {
-        g.setColour (colours::muted);
-        g.setFont (StacksLookAndFeel::font (13.0f));
-        if (stageText.isNotEmpty()) g.drawText (stageText, r.removeFromTop (22), juce::Justification::centredLeft);
-    }
-}
+    const juce::String growing = mixText.isNotEmpty() ? "Growing from " + mixText : lab.seedIsPatch ? "Growing from \"" + lab.seed.name + "\"" : "Growing " + category.toLowerCase() + " sounds";
+    const juce::String title2 = preparing ? juce::String ("Getting Cuttlefish ready") : lab.generating ? growing : anything ? juce::String ("Pick the one you like") : juce::String ("Your sounds grow here");
+    const juce::String detail2 = preparing ? (lab.status.isNotEmpty() ? lab.status : juce::String ("Downloading the sound engine. This happens once."))
+                               : lab.generating ? stageText
+                               : anything ? juce::String ("Click a block to hear it, then play the keys.") : juce::String();
+    paintStep (g, step2Row, 2, title2, detail2, colours::muted);
 
-// The slab is the seed; the five sounds fall onto it as they land, growing in
-// on the way down and settling with a bounce. Empty slots wait as faint frames.
-juce::Rectangle<float> HomeView::slotFor (int index, juce::Rectangle<float> area) const
-{
-    const float bw = blockWidth (area), bh = blockHeight (area), gap = 16.0f;
-    const float rowW = 4.0f * bw + 3.0f * gap;
-    const float x0 = area.getCentreX() - rowW * 0.5f;
-    const float slabTop = area.getBottom() - 40.0f;
-    if (index < 4)
-        return { x0 + (float) index * (bw + gap), slabTop - bh - 6.0f, bw, bh };
-    return { area.getCentreX() - bw * 0.5f, slabTop - 2.0f * bh - 12.0f, bw, bh };   // the fifth sits on top
-}
-
-void HomeView::paintGrowth (juce::Graphics& g, juce::Rectangle<float> area)
-{
-    const int total = StacksAudioProcessor::kAiPatchesPerBatch;
-    const float bw = blockWidth (area), bh = blockHeight (area);
-    // The slab: the kind or the sound this batch grows from.
-    const float rowW = 4.0f * bw + 3.0f * 16.0f;
-    juce::Rectangle<float> slab (area.getCentreX() - rowW * 0.5f - 8.0f, area.getBottom() - 40.0f, rowW + 16.0f, 34.0f);
-    auto slabStyle = seedStyle;
-    slabStyle.depth = 10.0f;
-    slabStyle.wave.clear();
-    GardenView::paintBlock (g, slab, slabStyle, seedName, false, false, 0);
-
-    // Waiting slots: faint frames that breathe; the one being written builds itself up.
-    const auto& lab = processor.lab();
-    for (int i = (int) falling.size(); i < total; ++i)
+    g.setFont (StacksLookAndFeel::font (12.5f));
+    g.setColour (colours::muted);
+    if (lab.auditioned >= 0 && lab.auditioned < (int) lab.candidates.size())
     {
-        const auto slot = slotFor (i, area);
-        if (i == (int) falling.size() && lab.generating)
-        {
-            paintConstruction (g, slot, seedStyle.colour, lab.progress);
-            continue;
-        }
-        g.setColour (colours::muted.withAlpha (0.18f + 0.1f * std::sin (anim * 2.5f + (float) i)));
-        g.drawRoundedRectangle (slot, 4.0f, 1.0f);
+        // the sound's own words about itself, when a designer wrote them (the stand-in engine's read like a parts list)
+        const auto& heard = lab.candidates[(size_t) lab.auditioned];
+        const auto words = heard.isGrown() ? heard.description.upToFirstOccurrenceOf (" (", false, false) : juce::String();
+        g.drawText (words.isNotEmpty() ? heard.name + ":  " + words : "You are hearing " + heard.name + ".", infoRow, juce::Justification::centredLeft, true);
     }
-    // The blocks, in flight or settled.
+    else if (anything && ! busy)
+        g.drawText ("Drag the empty space to look back at earlier sounds. The + on a block adds it to a mix.", infoRow, juce::Justification::centredLeft, true);
+
+    if (! tree.isVisible())
+    {
+        // nothing grown yet: the place where it will be
+        const auto area = treeArea.toFloat().reduced (1.0f);
+        g.setColour (colours::muted.withAlpha (0.28f));
+        const float dashes[] = { 6.0f, 6.0f };
+        juce::Path outline, dashed;
+        outline.addRoundedRectangle (area, 10.0f);
+        juce::PathStrokeType (1.2f).createDashedStroke (dashed, outline, dashes, 2);
+        g.fillPath (dashed);
+        g.setColour (colours::muted);
+        g.setFont (StacksLookAndFeel::font (15.0f));
+        g.drawFittedText ("Pick a kind above and five new sounds grow here.\nOr grow five more like \"" + processor.currentPatchName() + "\", the sound you are hearing, with the button below.",
+                          treeArea.reduced (30), juce::Justification::centred, 4);
+    }
+
+    paintStep (g, step3Row, 3, {}, {}, colours::muted);
     g.setColour (colours::muted);
     g.setFont (StacksLookAndFeel::font (13.0f));
-    if (stageText.isNotEmpty()) g.drawText (stageText, area.removeFromTop (22), juce::Justification::centred);
+    g.drawText ("How different?", juce::Rectangle<int> (growButton.getRight() + 14, step3Row.getY(), 132, step3Row.getHeight()), juce::Justification::centredRight, true);
 
-    // The settings being written, newest brightest, so the work is visible.
-    const auto& writes = processor.lab().liveWrites;
-    if (processor.lab().generating && ! writes.isEmpty())
-    {
-        g.setFont (StacksLookAndFeel::font (12.0f));
-        const int shown = juce::jmin (6, writes.size());
-        auto lines = area.removeFromTop ((float) shown * 17.0f + 4.0f);
-        for (int i = 0; i < shown; ++i)
-        {
-            const int idx = writes.size() - shown + i;
-            const float age = (float) (shown - 1 - i) / (float) juce::jmax (1, shown - 1);   // 0 = newest
-            g.setColour (colours::text.withAlpha (0.85f - 0.6f * age));
-            g.drawText (writes[idx], lines.removeFromTop (17.0f), juce::Justification::centred);
-        }
-    }
-}
+    // ---- the right -----------------------------------------------------------------
+    StacksLookAndFeel::drawCard (g, panelArea.toFloat(), 8.0f);
+    auto p = panelArea.reduced (14, 10);
+    g.setColour (colours::text);
+    g.setFont (StacksLookAndFeel::font (16.0f, true));
+    g.drawText ("Make it yours", p.removeFromTop (26), juce::Justification::centredLeft);
+    g.setColour (colours::muted);
+    g.setFont (StacksLookAndFeel::font (12.5f));
+    g.drawText ("Make it a", shapeRow.withHeight (20), juce::Justification::centredLeft);
 
-// The block being written assembles piece by piece: its edges trace in, the
-// side and top faces slot on, the front fills, the wave draws itself, with
-// sparks around the work. Driven by the engine's progress toward the next
-// sound, or by time while it is still thinking.
-void HomeView::paintConstruction (juce::Graphics& g, juce::Rectangle<float> slot, juce::Colour colour, float progress)
-{
-    // Real progress when the engine reports it; while it is still thinking, the
-    // build loops on its own so the screen is never still.
-    const float p = progress > 0.01f ? juce::jlimit (0.0f, 1.0f, progress) : std::fmod (anim * 0.16f, 1.0f);
-    const float skew = GardenView::kBlockSkew, depth = 10.0f;
-    auto stepIn = [] (float v, float a, float b) { return juce::jlimit (0.0f, 1.0f, (v - a) / (b - a)); };
-
-    // 1. the front edges trace around (0 .. 0.35)
+    g.setColour (colours::outline);
+    g.fillRect (juce::Rectangle<int> (panelArea.getX() + 14, lifeArea.getY() - 9, panelArea.getWidth() - 28, 1));
+    auto l = lifeArea;
+    g.setColour (colours::text);
+    g.setFont (StacksLookAndFeel::font (16.0f, true));
+    g.drawText ("Life", l.removeFromTop (22), juce::Justification::centredLeft);
+    g.setColour (colours::muted);
+    g.setFont (StacksLookAndFeel::font (12.5f));
+    g.drawText ("The sound keeps changing while you play. Freeze keeps what you find.", l.removeFromTop (20), juce::Justification::centredLeft, true);
+    // beside the Speed dial: what it does, in a sentence
     {
-        juce::Path outline;
-        outline.addRoundedRectangle (slot, 4.0f);
-        const float len = outline.getLength() * stepIn (p, 0.0f, 0.35f);
-        juce::Path partial;
-        for (float d = 0.0f; d < len; d += 6.0f)
-        {
-            const auto pt = outline.getPointAlongPath (d);
-            if (d == 0.0f) partial.startNewSubPath (pt); else partial.lineTo (pt);
-        }
-        g.setColour (colour.withAlpha (0.9f));
-        g.strokePath (partial, juce::PathStrokeType (1.6f));
-        if (len > 0.0f && len < outline.getLength())
-        {
-            const auto tip = outline.getPointAlongPath (len);
-            g.setColour (colours::text);
-            g.fillEllipse (tip.x - 3.0f, tip.y - 3.0f, 6.0f, 6.0f);
-        }
-    }
-    // 2. side face slides in from the right, top face drops in (0.3 .. 0.6)
-    {
-        const float t = stepIn (p, 0.3f, 0.6f);
-        if (t > 0.0f)
-        {
-            juce::Path side;
-            const float sx = slot.getRight() + skew * (2.0f - t);
-            side.startNewSubPath (slot.getRight(), slot.getY());
-            side.lineTo (sx, slot.getY() - depth);
-            side.lineTo (sx, slot.getBottom() - depth);
-            side.lineTo (slot.getRight(), slot.getBottom());
-            side.closeSubPath();
-            g.setColour (colour.darker (0.5f).withAlpha (t));
-            g.fillPath (side);
-            juce::Path top;
-            const float ty = slot.getY() - depth * (2.0f - t);
-            top.startNewSubPath (slot.getX(), slot.getY());
-            top.lineTo (slot.getX() + skew, ty);
-            top.lineTo (slot.getRight() + skew, ty);
-            top.lineTo (slot.getRight(), slot.getY());
-            top.closeSubPath();
-            g.setColour (colour.brighter (0.25f).withAlpha (t));
-            g.fillPath (top);
-        }
-    }
-    // 3. the front fills bottom-up (0.5 .. 0.85)
-    {
-        const float t = stepIn (p, 0.5f, 0.85f);
-        if (t > 0.0f)
-        {
-            auto fill = slot.withTrimmedTop (slot.getHeight() * (1.0f - t));
-            g.setColour (colour.withAlpha (0.85f));
-            g.fillRoundedRectangle (fill, 4.0f);
-        }
-    }
-    // 4. the wave draws itself (0.7 .. 1.0)
-    {
-        const float t = stepIn (p, 0.7f, 1.0f);
-        if (t > 0.0f)
-        {
-            juce::Path wave;
-            const float x0 = slot.getX() + 5.0f, x1 = slot.getRight() - 5.0f, cy = slot.getY() + slot.getHeight() * 0.36f, amp = slot.getHeight() * 0.22f;
-            const int steps = 48;
-            for (int i = 0; i <= (int) (steps * t); ++i)
-            {
-                const float u = (float) i / (float) steps;
-                const float x = x0 + (x1 - x0) * u;
-                const float y = cy - amp * (0.7f * std::sin (u * 6.2831853f) + 0.3f * std::sin (u * 18.85f + anim));
-                if (i == 0) wave.startNewSubPath (x, y); else wave.lineTo (x, y);
-            }
-            g.setColour (juce::Colours::white.withAlpha (0.75f));
-            g.strokePath (wave, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        }
-    }
-    // 5. sparks around the work
-    juce::Random rng (growthSeed + (int) (anim * 6.0f));
-    for (int i = 0; i < 6; ++i)
-    {
-        const float x = slot.getX() - 10.0f + rng.nextFloat() * (slot.getWidth() + 20.0f);
-        const float y = slot.getY() - 16.0f + rng.nextFloat() * (slot.getHeight() + 24.0f);
-        const float sz = 1.5f + rng.nextFloat() * 2.5f;
-        g.setColour (colours::text.withAlpha (0.25f + 0.5f * rng.nextFloat()));
-        g.fillEllipse (x, y, sz, sz);
+        const auto beside = juce::Rectangle<int> (lifeSpeed.getRight() + 8, lifeSpeed.getY() + 6, panelArea.getRight() - 14 - lifeSpeed.getRight() - 8, juce::jmax (0, lifeSpeed.getHeight() - 12));
+        g.drawFittedText ("Speed is how fast it changes: slow to the left, a new sound every blink to the right.\n\nEverything Life is changing shows in green.", beside, juce::Justification::centredLeft, 7);
     }
 }
 

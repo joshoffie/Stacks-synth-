@@ -1379,6 +1379,239 @@ static int markerCheck (const juce::File& pictures)
     return failures == 0 ? 0 : 1;
 }
 
+// The simple screen, worked the way a player works it: the sidebar of kept sounds, a kind picked and five
+// sounds grown, one heard and five more grown from it, Pluck and Pad, a sound kept and found again, the
+// starter sounds, the big dials, and across to the advanced screen and back. It runs on the engine that
+// needs no downloaded data. Run in an empty home.
+//   StacksUiKit --simple-check [folder for pictures]
+static int simpleCheck (const juce::File& pictures)
+{
+    using namespace stacks;
+    if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Cuttlefish sets up its library\n");
+        return 2;
+    }
+    int failures = 0;
+    auto check = [&] (bool ok, const juce::String& what) { std::printf ("  %s  %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+
+    // a few starter sounds, as an installed copy has (this bare tool carries none)
+    const auto repo = juce::File (__FILE__).getParentDirectory().getParentDirectory();
+    const auto library = StacksAudioProcessor::libraryRoot();
+    for (const char* kind : { "Pad", "Bass", "Bell" })
+    {
+        auto files = repo.getChildFile ("Factory").getChildFile (kind).findChildFiles (juce::File::findFiles, false, "*.json");
+        files.sort();
+        library.getChildFile ("Factory").getChildFile (kind).createDirectory();
+        for (int i = 0; i < 2 && i < files.size(); ++i)
+            files[i].copyFileTo (library.getChildFile ("Factory").getChildFile (kind).getChildFile (files[i].getFileName()));
+    }
+
+    const double sr = 48000.0;
+    const int block = 512;
+    auto p = std::make_unique<StacksAudioProcessor>();
+    p->prepareToPlay (sr, block);
+    p->seedLife (4242);
+    p->setEngine ({ EngineKind::Random, {} });
+    std::unique_ptr<juce::AudioProcessorEditor> editor (p->createEditor());
+    auto* e = dynamic_cast<StacksAudioProcessorEditor*> (editor.get());
+    if (e == nullptr) return 1;
+    e->setSize (1500, 860);
+    auto& home = e->simpleScreen();
+
+    juce::AudioBuffer<float> buffer (2, block);
+    bool first = true;
+    auto pump = [&] (int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            for (int b = 0; b < 4; ++b)
+            {
+                juce::MidiBuffer midi;
+                if (first) { for (int note : { 48, 55, 64 }) midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0); first = false; }
+                buffer.clear();
+                p->processBlock (buffer, midi);
+            }
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+        }
+    };
+    auto grown = [&]
+    {
+        const double deadline = juce::Time::getMillisecondCounterHiRes() + 60.0 * 1000.0;
+        bool started = false;
+        while (juce::Time::getMillisecondCounterHiRes() < deadline)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+            started = started || p->lab().generating;
+            if (started && ! p->lab().generating) break;
+        }
+        pump (8);
+    };
+    const float scale = 2.0f;
+    auto shoot = [&] (const char* name)
+    {
+        auto image = e->createComponentSnapshot (e->getLocalBounds(), true, scale);
+        if (pictures != juce::File())
+        {
+            pictures.createDirectory();
+            const auto file = pictures.getChildFile (juce::String (name) + ".png");
+            file.deleteFile();
+            juce::FileOutputStream out (file);
+            if (out.openedOk()) juce::PNGImageFormat().writeImageToStream (image, out);
+        }
+        return image;
+    };
+    auto inPicture = [&] (juce::Component& c) { return (e->getLocalArea (&c, c.getLocalBounds()).toFloat() * scale).toNearestInt(); };
+    auto real = [&] (P param) { return p->apvts.getRawParameterValue (paramId (param))->load(); };
+    std::function<void (juce::Component&, std::vector<juce::TextButton*>&)> buttonsIn = [&] (juce::Component& c, std::vector<juce::TextButton*>& out)
+    {
+        if (! c.isVisible()) return;
+        if (auto* b = dynamic_cast<juce::TextButton*> (&c)) out.push_back (b);
+        for (auto* child : c.getChildren()) buttonsIn (*child, out);
+    };
+    auto buttonNamed = [&] (const juce::String& text) -> juce::TextButton*
+    {
+        std::vector<juce::TextButton*> all;
+        for (auto* child : e->getChildren()) buttonsIn (*child, all);
+        for (auto* b : all) if (b->getButtonText() == text) return b;
+        return nullptr;
+    };
+
+    // ---- it opens on the simple screen, with the player's sounds beside it
+    pump (6);
+    check (home.isVisible() && buttonNamed ("Simple") != nullptr && buttonNamed ("Simple")->getToggleState() && buttonNamed ("Advanced") != nullptr && ! buttonNamed ("Advanced")->getToggleState(),
+           "it opens on the simple screen; the header switches between Simple and Advanced");
+    check (buttonNamed ("MACROS") == nullptr, "there is no macros page any more: this screen is it");
+    check (home.soundsListed() == 0, "nothing kept yet: My sounds is empty and says how to fill it");
+    shoot ("1 simple - first open");
+    home.showStarters (true);
+    check (home.soundsListed() == 6 && tasteKind (home.soundListed (0)) != "x", "the starter sounds are on their own tab (" + juce::String (home.soundsListed()) + " here)");
+    home.showStarters (false);
+
+    // ---- keep the sound that is playing
+    const auto firstName = p->currentPatchName();
+    home.keepThisSound();
+    pump (4);
+    const auto kept = library.getChildFile ("My Sounds").findChildFiles (juce::File::findFiles, false, "*.json");
+    check (home.soundsListed() == 1 && home.soundListed (0) == firstName && kept.size() == 1, "Keep this sound puts \"" + firstName + "\" in My sounds, as a file in the library's My Sounds folder");
+    home.keepThisSound();
+    pump (4);
+    check (home.soundsListed() == 1, "kept again without a change, it is not kept twice");
+
+    // ---- 1: pick a kind; 2: five grow
+    home.pickKind ("Pad");
+    grown();
+    check ((int) p->lab().candidates.size() == StacksAudioProcessor::kAiPatchesPerBatch && home.showingResults(), "pick Pad and five new sounds grow in the tree");
+    shoot ("2 simple - five pads");
+    p->audition (2);
+    pump (4);
+    const auto heard = p->currentPatchName();
+    check (heard == p->lab().candidates[2].name, "a click on a block plays that sound (\"" + heard + "\")");
+
+    // ---- 3: five more like it
+    home.growMore();
+    grown();
+    check (p->lab().history.size() == 1 && (int) p->lab().candidates.size() == StacksAudioProcessor::kAiPatchesPerBatch && p->lab().seedIsPatch && p->lab().seed.name == heard,
+           "Grow five more like this grows a second generation from the one that was playing");
+    p->audition (0);
+    pump (4);
+    shoot ("3 simple - a second generation");
+
+    // ---- make it yours: Pluck, Pad, undo
+    home.makeItA ("pad");
+    pump (2);
+    check (real (P::aenv_attack) > 0.4f && real (P::aenv_sustain) > 0.8f && real (P::aenv_release) > 1.2f, "Pad: a slow start, held, a long tail (attack " + juce::String (real (P::aenv_attack), 2) + " s, release " + juce::String (real (P::aenv_release), 2) + " s)");
+    home.makeItA ("pluck");
+    pump (2);
+    check (real (P::aenv_attack) < 0.01f && real (P::aenv_sustain) < 0.05f && real (P::aenv_decay) < 0.5f, "Pluck: a quick start and a short ring, nothing held (decay " + juce::String (real (P::aenv_decay), 2) + " s)");
+    p->undo();
+    pump (2);
+    check (real (P::aenv_sustain) > 0.8f, "one undo takes the pluck back to the pad");
+
+    // ---- the big dials are the real controls
+    {
+        int bound = 0;
+        for (P param : { P::macro1, P::macro2, P::macro3, P::reverb_mix, P::delay_mix, P::master_gain, P::life_speed })
+            if (auto* knob = home.dial ((int) param))
+            {
+                if (auto* q = p->apvts.getParameter (paramId (param))) q->setValueNotifyingHost (q->convertTo0to1 (param == P::life_speed ? 4.0f : param == P::master_gain ? -3.0f : 0.37f));
+                pump (1);
+                for (auto* child : knob->getChildren())
+                    if (auto* slider = dynamic_cast<juce::Slider*> (child))
+                        if (std::abs ((float) slider->getValue() - real (param)) < 1.0e-3f) ++bound;
+            }
+        check (bound == 7, "the six dials (Bright, Movement, Grit, Reverb, Delay, Volume) and Life's Speed each show the real setting (" + juce::String (bound) + " of 7)");
+    }
+
+    // ---- a changed sound is kept as a new one, and found again in the list
+    home.keepThisSound();
+    pump (4);
+    check (home.soundsListed() == 2 && home.soundListed (0) != firstName, "a new sound kept goes to the top of the list (\"" + home.soundListed (0) + "\")");
+    const auto newest = home.soundListed (0);
+    home.pickListedSound (1);
+    pump (4);
+    check (p->currentPatchName() == firstName && juce::File (p->currentPatchFile()).getFileNameWithoutExtension() == firstName, "a click in the list plays that sound (\"" + firstName + "\")");
+    home.pickListedSound (0);
+    pump (4);
+    check (juce::File (p->currentPatchFile()).getFileNameWithoutExtension() == newest && home.showingResults(), "and the one grown comes back with its family tree");
+    home.showStarters (true);
+    home.pickListedSound (0);
+    pump (4);
+    check (juce::File (p->currentPatchFile()).isAChildOf (library.getChildFile ("Factory")), "a starter sound plays from its tab (\"" + p->currentPatchName() + "\")");
+    home.keepThisSound();
+    pump (4);
+    check (home.soundsListed() == 3, "and can be kept as one of the player's own");
+
+    // ---- Life on this screen: what it moves shows in green here too
+    if (auto* q = p->apvts.getParameter ("life")) q->setValueNotifyingHost (q->convertTo0to1 (5.0f));
+    pump (25);
+    auto plain = shoot ("4 simple - life on");
+    auto* reverb = home.dial ((int) P::reverb_mix);
+    auto* bright = home.dial ((int) P::macro1);
+    check (reverb != nullptr && bright != nullptr && lifePixels (plain, inPicture (*reverb)) == 0, "Life leaves the Reverb dial alone unless it is given to it: no green");
+    p->setLifeMoves ((int) P::reverb_mix, true);
+    pump (25);
+    auto given = shoot ("5 simple - reverb given to life");
+    check (reverb != nullptr && bright != nullptr && lifePixels (given, inPicture (*reverb)) >= 12 && lifePixels (given, inPicture (*bright)) == 0, "given to Life (a right-click), the Reverb dial shows green here as on the advanced screen");
+    p->resetLifeKnobs();
+    if (auto* q = p->apvts.getParameter ("life")) q->setValueNotifyingHost (0.0f);
+    pump (30);
+
+    // ---- across to the advanced screen and back: the same sound
+    const auto before = p->currentPatchName();
+    e->showSynth (-1);
+    pump (6);
+    shoot ("6 advanced");
+    check (! home.isVisible() && buttonNamed ("Advanced") != nullptr && buttonNamed ("Advanced")->getToggleState() && p->currentPatchName() == before, "Advanced shows every knob of the same sound");
+    {
+        ModulatorsPanel* mods = nullptr;
+        std::function<void (juce::Component&)> findPanel = [&] (juce::Component& c) { if (auto* m = dynamic_cast<ModulatorsPanel*> (&c)) { mods = m; return; } for (auto* child : c.getChildren()) if (mods == nullptr) findPanel (*child); };
+        findPanel (*e);
+        bool macroKnob = false;
+        if (mods != nullptr)
+        {
+            mods->showSource (SrcMacro1 + 3);   // Space: not one of the simple screen's dials
+            pump (2);
+            std::function<void (juce::Component&)> findKnob = [&] (juce::Component& c)
+            {
+                if (auto* k = dynamic_cast<ParamKnob*> (&c)) { if (k->parameterIndex() == (int) P::macro4 && k->isVisible() && ! k->getBounds().isEmpty()) macroKnob = true; return; }
+                for (auto* child : c.getChildren()) findKnob (*child);
+            };
+            findKnob (*mods);
+        }
+        check (macroKnob, "every macro's knob is still within reach there: picked under MORE in the modulators, it sits beside its wiring");
+        shoot ("7 advanced - a macro under MORE");
+    }
+    e->showSimple();
+    pump (6);
+    check (home.isVisible() && p->currentPatchName() == before, "and Simple brings the same sound back");
+
+    editor.reset();
+    p.reset();
+    std::printf ("%s\n", failures == 0 ? "SIMPLE CHECK PASSED" : "SIMPLE CHECK FAILED");
+    return failures == 0 ? 0 : 1;
+}
+
 // The wave display has to move like something growing, not tick like a machine. A table Life is
 // reshaping is drawn 60 times a second with every point easing toward where the table is; before, it
 // jumped there 12 times a second. This plays a patch with Life on and compares the two: how far the
@@ -1613,7 +1846,7 @@ static int keysCheck()
 
 int main (int argc, char** argv)
 {
-    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check" && juce::String (argv[1]) != "--wave-motion" && juce::String (argv[1]) != "--life-speed" && juce::String (argv[1]) != "--rename-check"))
+    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check" && juce::String (argv[1]) != "--wave-motion" && juce::String (argv[1]) != "--life-speed" && juce::String (argv[1]) != "--rename-check" && juce::String (argv[1]) != "--simple-check"))
     {
         std::printf ("usage: StacksUiKit <output directory> [scale] [preset.json]   (screens labeled with skin file names)\n"
                      "       StacksUiKit --export-skin <output directory> [scale]\n"
@@ -1624,6 +1857,7 @@ int main (int argc, char** argv)
                      "       StacksUiKit --freeze-check                       (Life makes new shapes, Freeze holds and restores them; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --keys-check                         (the on-screen keys and the sound stay together; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --marker-check [folder for pictures] (everything Life is moving is drawn in Life's green, and nothing else; needs CFFIXED_USER_HOME too)\n"
+                     "       StacksUiKit --simple-check [folder for pictures] (the simple screen worked as a player works it; needs CFFIXED_USER_HOME set to an empty folder)\n"
                      "       StacksUiKit --wave-motion [patch.json] [level] [seconds]                     (how smoothly a wave display follows a table Life is reshaping; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-knobs <patch.json> [level] [seconds]                      (where Life takes each of its knobs, and how fast LFO 1 and 2 really ran; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --rename-check                       (the folders a copy called Stacks left are carried over to the new name; needs CFFIXED_USER_HOME set to an EMPTY folder)\n"
@@ -1648,6 +1882,8 @@ int main (int argc, char** argv)
                               argc > 4 ? juce::String (argv[4]).getIntValue() : 40, argc > 5 ? juce::String (argv[5]).getIntValue() : 48);
     if (juce::String (argv[1]) == "--marker-check")
         return markerCheck (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File());
+    if (juce::String (argv[1]) == "--simple-check")
+        return simpleCheck (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File());
     if (juce::String (argv[1]) == "--wave-motion")
         return waveMotion (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File(), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
                            argc > 4 ? juce::String (argv[4]).getIntValue() : 60);

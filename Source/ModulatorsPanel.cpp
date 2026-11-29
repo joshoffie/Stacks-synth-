@@ -279,7 +279,7 @@ ModulatorsPanel::ModulatorsPanel (StacksAudioProcessor& p) : processor (p)
     sourcePicker.addItem ("Random (per note)", SrcRandom);
     sourcePicker.addItem ("Filter Env", SrcFilterEnv);
     sourcePicker.setSelectedId (SrcVelocity, juce::dontSendNotification);
-    sourcePicker.onChange = [this] { refreshConnections(); };
+    sourcePicker.onChange = [this] { if (currentTab == TabSources) showTab (TabSources); else refreshConnections(); };   // a macro brings its knob with it
     addChildComponent (sourcePicker);
 
     assignButton.setButtonText ("Assign");
@@ -437,6 +437,15 @@ void ModulatorsPanel::showTab (int tab)
             content.push_back (std::move (kn));
         }
     }
+    else if (tab == TabSources && isMacroSource (sourcePicker.getSelectedId()))
+    {
+        // A macro is a knob as well as a source: here it sits beside what it is wired to. (Four of
+        // the six are also the simple screen's big dials.)
+        auto kn = std::make_unique<ParamKnob> (apvts, stacks::spec (macroParam (sourcePicker.getSelectedId() - SrcMacro1)));
+        kn->setAccent (colour);
+        addAndMakeVisible (*kn);
+        content.push_back (std::move (kn));
+    }
 
     refreshConnections();
     refreshEnabled();
@@ -567,6 +576,8 @@ void ModulatorsPanel::resized()
     else
     {
         sourcePicker.setBounds (body.removeFromTop (22).removeFromLeft (180));
+        body.removeFromTop (6);
+        if (! content.empty()) content[0]->setBounds (body.removeFromLeft (cell).removeFromTop (cellH));   // the picked macro's knob
     }
 
     auto buttons = right.removeFromTop (22);

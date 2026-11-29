@@ -141,6 +141,9 @@ public:
     // playing sound in place. Plain words act at once; anything else goes to the
     // model and lands a moment later. One undo step either way.
     void quickTweak (const juce::String& request);
+    // The simple screen's two buttons: reshape the playing sound's envelopes into a pluck (a quick
+    // start, a short ring, nothing held) or a pad (a slow start, held, a long tail). One undo step.
+    void makeItA (const juce::String& shape);              // "pluck" or "pad"
 
     // Wipes the Lab: every generation, the history and the garden. The playing
     // sound and the saved presets stay (and every batch is still on disk under
@@ -189,6 +192,7 @@ public:
     Patch currentPatch() const;                            // what is loaded right now, including knob tweaks
     void applyPatch (const Patch&);
     const juce::String& currentPatchName() const           { return patchName; }
+    const juce::String& currentPatchFile() const           { return patchFile; }   // the library file the playing sound was loaded from or saved to (empty: none)
     void setCurrentPatchName (const juce::String& name);
 
     // Engine selection (persisted in the user's settings, shared by all instances)

@@ -2475,6 +2475,32 @@ void StacksAudioProcessor::applyTweak (const std::vector<TweakChange>& changes, 
     labBroadcaster.sendChangeMessage();
 }
 
+// Pluck or pad: the amplitude envelope decides which a sound is, and the filter's envelope goes with it
+// (a pluck's brightness falls away with the note; a pad's does not snap). Everything else is left alone.
+void StacksAudioProcessor::makeItA (const juce::String& shape)
+{
+    const auto patch = currentPatch();
+    const bool pluck = shape.equalsIgnoreCase ("pluck");
+    if (! pluck && ! shape.equalsIgnoreCase ("pad"))
+        return;
+    const bool lowPass = (int) patch.get (P::filter_type) <= 1;   // LP12 and LP24: an envelope opening them is a pluck's snap
+    std::vector<TweakChange> changes;
+    auto set = [&changes] (P param, float value) { changes.push_back ({ (int) param, value }); };
+    if (pluck)
+    {
+        set (P::aenv_attack, 0.003f); set (P::aenv_decay, 0.32f); set (P::aenv_sustain, 0.0f); set (P::aenv_release, 0.28f);
+        set (P::fenv_attack, 0.001f); set (P::fenv_decay, 0.26f); set (P::fenv_sustain, 0.1f); set (P::fenv_release, 0.26f);
+        if (lowPass) set (P::filter_env, juce::jmax (patch.get (P::filter_env), 1.5f));
+    }
+    else
+    {
+        set (P::aenv_attack, 0.6f); set (P::aenv_decay, 1.0f); set (P::aenv_sustain, 0.85f); set (P::aenv_release, 1.6f);
+        set (P::fenv_attack, 0.8f); set (P::fenv_decay, 1.5f); set (P::fenv_sustain, 0.7f); set (P::fenv_release, 1.5f);
+        set (P::filter_env, juce::jlimit (-0.5f, 0.5f, patch.get (P::filter_env)));
+    }
+    applyTweak (changes, pluck ? "Pluck: a quick start and a short ring" : "Pad: a slow start, held, with a long tail");
+}
+
 void StacksAudioProcessor::clearLab()
 {
     cancelGeneration();

@@ -75,7 +75,8 @@ public:
     ParamKnob (juce::AudioProcessorValueTreeState&, const ParamSpec&, bool compact = false);
     ~ParamKnob() override;
     void setAccent (juce::Colour);
-    void setLarge (bool);                              // bigger caption for the macro page
+    void setLarge (bool);                              // bigger caption for the simple screen's dials
+    void setCaption (const juce::String&);             // a plainer name than the parameter's own ("Reverb" for "Reverb Mix")
     void setModulations (std::vector<KnobModulation>); // repaints the rings
     void setLiveValue (float realValue);               // where the modulation has the knob right now
     void clearLiveValue();
@@ -140,6 +141,7 @@ private:
     float liveNorm = -1.0f;                          // -1 = none
     bool movedByLife = false;
     juce::AudioProcessorValueTreeState& state;        // for the right-click menu's Life choice (the processor keeps it)
+    juce::String captionOverride;
     float writtenNorm = -1.0f, writtenFromNorm = 0.0f, writtenReal = 0.0f;   // the engine's value in progress; -1 = none
     double writtenStartMs = 0.0;
     juce::Colour assignColour, dragColour;

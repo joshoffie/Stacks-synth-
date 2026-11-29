@@ -171,10 +171,21 @@ StacksAudioProcessorEditor::StacksAudioProcessorEditor (StacksAudioProcessor& p)
     content.addAndMakeVisible (labPanel);
     content.addAndMakeVisible (homeView);
     homeView.onOpenSynth = [this] { setHome (false); };
-    homeView.onSave = [this] { labPanel.savePresetDialog(); };
-    modeButton.setTooltip ("Home: pick a kind of sound and grow it. Synth: every knob.");
-    modeButton.onClick = [this] { setHome (! showingHome); };
-    content.addAndMakeVisible (modeButton);
+    // Two screens over one sound: Simple is the big picture (kinds of sound, the family tree, a few big
+    // dials, Life); Advanced is every knob.
+    simpleButton.setTooltip ("Simple: pick a kind of sound, grow it, and shape it with a few big dials");
+    advancedButton.setTooltip ("Advanced: the same sound, with every knob");
+    simpleButton.onClick = [this] { setHome (true); };
+    advancedButton.onClick = [this] { setHome (false); };
+    for (auto* b : { &simpleButton, &advancedButton })
+    {
+        b->setColour (juce::TextButton::buttonOnColourId, colours::accentDim);
+        b->setWantsKeyboardFocus (false);
+        b->setMouseClickGrabsKeyboardFocus (false);
+        content.addAndMakeVisible (*b);
+    }
+    simpleButton.setConnectedEdges (juce::Button::ConnectedOnRight);
+    advancedButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
     setHome (true);
     keyboard.showKeysFrom ([this] (int note) { return synthProcessor.keyIsDown (note); });   // a key is drawn down when the engine has it down
     content.addAndMakeVisible (keyboard);
@@ -245,8 +256,6 @@ void StacksAudioProcessorEditor::changeListenerCallback (juce::ChangeBroadcaster
             layingOut = false;
         }
     }
-    if (showingHome && homeView.showingResults() && ! synthProcessor.tourSeen ("results") && ! tour.isRunning())
-        maybeStartTour();   // the first five sounds just landed
 }
 
 void StacksAudioProcessorEditor::maybeStartTour()
@@ -257,25 +266,20 @@ void StacksAudioProcessorEditor::maybeStartTour()
     auto whole = [this] (juce::Component& c) { return std::function<juce::Rectangle<int>()> ([this, &c] { return content.getLocalArea (c.getParentComponent(), c.getBounds()); }); };
     std::vector<TourOverlay::Step> steps;
     juce::String screen;
-    if (showingHome && ! homeView.showingResults() && ! synthProcessor.tourSeen ("home"))
+    if (showingHome && ! synthProcessor.tourSeen ("simple"))
     {
-        screen = "home";
-        steps = { { in (homeView, homeView.tourArea ("tiles")), "Pick a kind of sound. Cuttlefish makes five new ones just for you." },
+        screen = "simple";
+        steps = { { in (homeView, homeView.tourArea ("tiles")), "Start here: pick a kind of sound. Cuttlefish makes five new ones just for you." },
+                  { in (homeView, homeView.tourArea ("blocks")), "They grow here. Click a block to hear it, then play the keys." },
+                  { in (homeView, homeView.tourArea ("grow")), "Like one? Grow five more like it, as often as you want." },
+                  { in (homeView, homeView.tourArea ("dials")), "Turn these to make it yours: brighter, more movement, more reverb or delay, louder." },
+                  { in (homeView, homeView.tourArea ("shape")), "Pluck makes every note short. Pad makes it long and soft." },
+                  { in (homeView, homeView.tourArea ("life")), "Life keeps the sound changing while you play. Freeze keeps what you find." },
+                  { in (homeView, homeView.tourArea ("keep")), "Keep this sound puts it in My sounds. It is here every time you come back." },
                   { whole (keyboard), "Play notes here, or use your own MIDI keyboard." },
-                  { whole (modeButton), "Synth opens every knob. Home always brings you back here." },
+                  { whole (advancedButton), "Advanced shows every knob of the same sound. Simple always brings you back here." },
                   { [this] { return undoButton.getBounds().getUnion (redoButton.getBounds()); }, "Undo and redo any change." },
                   { whole (helpButton), "? turns on help. With it on, point at anything to see what it does." } };
-    }
-    else if (showingHome && homeView.showingResults() && ! synthProcessor.tourSeen ("results"))
-    {
-        screen = "results";
-        steps = { { in (homeView, homeView.tourArea ("blocks")), "Click a block to hear it. Each one is a new sound." },
-                  { in (homeView, homeView.tourArea ("blocks")), "Drag the empty space to look back at earlier sounds. The + on a block adds it to the mix." },
-                  { in (homeView, homeView.tourArea ("variation")), "Choose how different the next five should be." },
-                  { in (homeView, homeView.tourArea ("life")), "Life lets the sound slowly change as you play. Off is the sound exactly." },
-                  { in (homeView, homeView.tourArea ("grow")), "Grow from this one makes five new sounds based on it." },
-                  { in (homeView, homeView.tourArea ("save")), "Save preset keeps the sound in your library." },
-                  { in (homeView, homeView.tourArea ("open")), "Open the synth to change every detail." } };
         if (tuningBadge != nullptr)
             steps.push_back ({ whole (*tuningBadge), "Press 1 (trash) to 5 (whoa) while a sound plays. Your ratings steer the sounds Cuttlefish makes for you; the pill tells you what it has learned." });
     }
@@ -283,10 +287,10 @@ void StacksAudioProcessorEditor::maybeStartTour()
     {
         screen = "synth";
         steps = { { in (synthPanel, synthPanel.tourArea ("tabs")), "All shows every section. Sections hides the ones you don't need; the rest grow to fill the space." },
-                  { in (synthPanel, synthPanel.tourArea ("knob")), "Drag a knob up or down. Hover over it to see its value." },
+                  { in (synthPanel, synthPanel.tourArea ("knob")), "Drag a knob up or down. Hover over it to see its value. Right-click it to say whether Life may move it." },
                   { in (labPanel, labPanel.tourArea ("evolve")), "Evolve makes five new sounds from the one you hear now." },
                   { in (labPanel, labPanel.tourArea ("library")), "Library holds every preset and the sounds you save." },
-                  { whole (modeButton), "Home takes you back to the simple view." } };
+                  { whole (simpleButton), "Simple takes you back to the big picture." } };
     }
     if (screen.isEmpty())
         return;
@@ -414,7 +418,11 @@ void StacksAudioProcessorEditor::resized()
     lifeButton.setBounds (header.removeFromRight (62 + LifeSwitch::kFreezeWidth).withSizeKeepingCentre (60 + LifeSwitch::kFreezeWidth, 24));
     header.removeFromRight (10);
     header.removeFromLeft (kWordmarkWidth);   // the wordmark, painted
-    modeButton.setBounds (header.removeFromLeft (64).withSizeKeepingCentre (62, 24));
+    {
+        auto two = header.removeFromLeft (148).withSizeKeepingCentre (146, 24);
+        simpleButton.setBounds (two.removeFromLeft (64));
+        advancedButton.setBounds (two);
+    }
     header.removeFromLeft (8);
     patchName.setBounds (header.removeFromLeft (juce::jmin (360, header.getWidth() / 3)).reduced (0, 8));
     header.removeFromLeft (10);
@@ -582,7 +590,6 @@ void StacksAudioProcessorEditor::renderScreens (const juce::File& directory, flo
     setHome (true);
     shoot ("home");
     setHome (false);
-    synthPanel.setView (-2); shoot ("synth - macros");
     synthPanel.setView (-1); shoot ("synth - all");
     static const char* rowNames[] = { "sound", "filter", "effects", "modulators" };
     for (int r = 0; r < synthPanel.numRows(); ++r)
@@ -615,7 +622,8 @@ void StacksAudioProcessorEditor::setHome (bool home)
     homeView.setVisible (home);
     synthPanel.setVisible (! home);
     labPanel.setVisible (! home);
-    modeButton.setButtonText (home ? "Synth" : "Home");
+    simpleButton.setToggleState (home, juce::dontSendNotification);
+    advancedButton.setToggleState (! home, juce::dontSendNotification);
     resized();
     if (tour.isRunning()) tour.finish();   // a tour belongs to the screen it was started on
     juce::Timer::callAfterDelay (350, [safe = juce::Component::SafePointer<StacksAudioProcessorEditor> (this)]

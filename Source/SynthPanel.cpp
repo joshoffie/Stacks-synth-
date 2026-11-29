@@ -815,86 +815,8 @@ private:
 };
 
 //==============================================================================
-// The first screen: six big knobs every sound answers. Under each one, what it
-// is wired to right now (the model or the defaults decide per patch).
-class SynthPanel::MacroPage : public juce::Component
-{
-public:
-    MacroPage (StacksAudioProcessor& p, juce::AudioProcessorValueTreeState& apvts) : processor (p)
-    {
-        for (int k = 0; k < kNumMacros; ++k)
-        {
-            auto knob = std::make_unique<ParamKnob> (apvts, spec (macroParam (k)));
-            knob->setAccent (colours::rowMacro);
-            knob->setLarge (true);
-            addAndMakeVisible (*knob);
-            knobs.push_back (std::move (knob));
-        }
-        refreshTargets();
-    }
-
-    void refreshTargets()
-    {
-        targets.clear();
-        for (int k = 0; k < kNumMacros; ++k)
-        {
-            juce::StringArray parts;
-            for (int slot : processor.modulationsFor (SrcMacro1 + k))
-            {
-                const int target = (int) processor.apvts.getRawParameterValue (paramId (modDestParam (slot)))->load();
-                const float amount = processor.apvts.getRawParameterValue (paramId (modAmountParam (slot)))->load();
-                if (target <= 0) continue;
-                parts.add (modTargetNames()[juce::jlimit (0, modTargetNames().size() - 1, target)] + " " + (amount >= 0 ? "+" : "") + juce::String (juce::roundToInt (amount * 100)) + "%");
-            }
-            targets.add (parts.isEmpty() ? juce::String ("not wired") : parts.joinIntoString ("   "));
-            std::vector<KnobModulation> mods;
-            for (const auto& m : processor.modulationsOnParam ((int) macroParam (k))) mods.push_back ({ m.slot, m.source, m.amount });
-            knobs[(size_t) k]->setModulations (mods);
-        }
-        repaint();
-    }
-
-    void resized() override
-    {
-        auto r = getLocalBounds().reduced (24, 12);
-        const int cols = 3, rows = 2;
-        const int w = r.getWidth() / cols, h = r.getHeight() / rows;
-        for (int k = 0; k < kNumMacros; ++k)
-        {
-            auto cell = juce::Rectangle<int> (r.getX() + (k % cols) * w, r.getY() + (k / cols) * h, w, h);
-            cell.removeFromBottom (24);   // the target line
-            const int side = juce::jmin (cell.getWidth(), cell.getHeight(), 180);
-            knobs[(size_t) k]->setBounds (cell.withSizeKeepingCentre (side, side));
-        }
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        auto r = getLocalBounds().reduced (24, 12);
-        const int cols = 3, rows = 2;
-        const int w = r.getWidth() / cols, h = r.getHeight() / rows;
-        g.setFont (StacksLookAndFeel::font (11.0f));
-        for (int k = 0; k < kNumMacros; ++k)
-        {
-            auto cell = juce::Rectangle<int> (r.getX() + (k % cols) * w, r.getY() + (k / cols) * h, w, h);
-            auto line = cell.removeFromBottom (24).reduced (6, 0);
-            g.setColour (targets[k] == "not wired" ? colours::muted.withAlpha (0.6f) : colours::rowMacro.withAlpha (0.85f));
-            g.drawFittedText (targets[k], line, juce::Justification::centredTop, 1);
-        }
-    }
-
-private:
-    StacksAudioProcessor& processor;
-    std::vector<std::unique_ptr<ParamKnob>> knobs;
-    juce::StringArray targets;
-};
-
-//==============================================================================
 SynthPanel::SynthPanel (StacksAudioProcessor& p) : processor (p), apvts (p.apvts)
 {
-    macroPage = std::make_unique<MacroPage> (p, apvts);
-    addChildComponent (*macroPage);
-
     setWantsKeyboardFocus (true);
 
     modulators = std::make_unique<ModulatorsPanel> (processor);
@@ -927,7 +849,7 @@ SynthPanel::SynthPanel (StacksAudioProcessor& p) : processor (p), apvts (p.apvts
             knob->onRemoveModulation = [this] (int slot) { processor.clearModulation (slot); };
             knob->onShowSource = [this] (int source)
             {
-                if (! isRowShown ((int) rows.size() - 1)) { if (viewMode == -2) viewMode = -1; rowOn[rows.size() - 1] = true; applyRows(); }   // the modulators row must be on screen
+                if (! isRowShown ((int) rows.size() - 1)) { rowOn[rows.size() - 1] = true; applyRows(); }   // the modulators row must be on screen
                 modulators->showSource (source);
             };
             if (juce::String (spec.id) == "delay_time") delayTimeKnob = knob.get();
@@ -1025,11 +947,10 @@ SynthPanel::SynthPanel (StacksAudioProcessor& p) : processor (p), apvts (p.apvts
         styleAsTab (*b);
         b->setColour (juce::TextButton::buttonOnColourId, colour);
         b->onClick = [this, mode] { if (mode >= 0) toggleRow (mode); else setView (mode); };
-        b->setTooltip (mode == -2 ? "The six big knobs on a page of their own" : mode == -1 ? "Every section" : "Show or hide this section; the sections on show share the space");
+        b->setTooltip (mode == -1 ? "Every section" : "Show or hide this section; the sections on show share the space");
         addAndMakeVisible (*b);
         viewButtons.push_back (std::move (b));
     };
-    addViewButton ("MACROS", -2, colours::rowMacro);
     addViewButton ("ALL", -1, colours::accent);
     sectionsButton.setTooltip ("Choose which sections ALL shows. The ones on grow to fill the space.");
     sectionsButton.onClick = [this]
@@ -1051,7 +972,6 @@ SynthPanel::SynthPanel (StacksAudioProcessor& p) : processor (p), apvts (p.apvts
     rowOn.assign (rows.size(), true);
     if (const int mask = processor.synthRowsMask(); mask > 0)   // the sections left on last time
         for (int i = 0; i < (int) rows.size(); ++i) rowOn[(size_t) i] = (mask >> i) & 1;
-    viewMode = -1;
     applyRows();
 
     for (int e = 0; e < kNumFx; ++e)
@@ -1260,7 +1180,6 @@ void SynthPanel::toggleEffect (int e)
 
 void SynthPanel::refreshModulationDisplay()
 {
-    if (macroPage) macroPage->refreshTargets();
     for (auto* knob : knobs)
     {
         std::vector<KnobModulation> mods;
@@ -1332,18 +1251,15 @@ SynthPanel::Section* SynthPanel::findSection (const juce::String& title)
 }
 
 // Sections are toggles: any mix of rows can be on show and they share the
-// space, growing when others are off. ALL turns every row on; MACROS is its
-// own page. `setView` keeps the old meaning for callers: -2 macros, -1 all,
-// i = only that row.
+// space, growing when others are off. ALL turns every row on. `setView` is
+// for callers that want one arrangement: any negative number is every row,
+// i is only that row. (The six macro knobs used to have a page of their own
+// here; they are the simple screen's dials now, and each one's knob sits with
+// its wiring under MORE in the modulators.)
 void SynthPanel::setView (int rowIndex)
 {
     if (rowOn.size() != rows.size()) rowOn.assign (rows.size(), true);
-    if (rowIndex == -2) viewMode = -2;
-    else
-    {
-        viewMode = -1;
-        for (int i = 0; i < (int) rows.size(); ++i) rowOn[(size_t) i] = rowIndex < 0 || rowIndex == i;
-    }
+    for (int i = 0; i < (int) rows.size(); ++i) rowOn[(size_t) i] = rowIndex < 0 || rowIndex == i;
     applyRows();
 }
 
@@ -1351,7 +1267,6 @@ void SynthPanel::toggleRow (int rowIndex)
 {
     if (rowOn.size() != rows.size()) rowOn.assign (rows.size(), true);
     if (rowIndex < 0 || rowIndex >= (int) rows.size()) return;
-    if (viewMode == -2) { viewMode = -1; applyRows(); return; }   // leaving the macros page: the rows come back as they were
     int on = 0;
     for (bool b : rowOn) on += b ? 1 : 0;
     if (rowOn[(size_t) rowIndex] && on == 1) return;              // the last row stays
@@ -1361,30 +1276,24 @@ void SynthPanel::toggleRow (int rowIndex)
 
 bool SynthPanel::isRowShown (int rowIndex) const
 {
-    return viewMode != -2 && rowIndex >= 0 && rowIndex < (int) rowOn.size() && rowOn[(size_t) rowIndex];
+    return rowIndex >= 0 && rowIndex < (int) rowOn.size() && rowOn[(size_t) rowIndex];
 }
 
 void SynthPanel::applyRows()
 {
     bool all = true;
     for (bool b : rowOn) all = all && b;
-    for (int i = 0; i < (int) viewButtons.size(); ++i)
-    {
-        const int mode = i - 2;
-        viewButtons[(size_t) i]->setToggleState (mode == -2 ? viewMode == -2 : (viewMode != -2), juce::dontSendNotification);
-    }
+    for (auto& b : viewButtons)
+        b->setToggleState (all, juce::dontSendNotification);   // ALL is lit while every section is on show
     int shownCount = 0;
     for (int i = 0; i < (int) rows.size(); ++i) shownCount += isRowShown (i) ? 1 : 0;
     const juce::String arrow (juce::CharPointer_UTF8 ("\xe2\x96\xbe"));   // a small menu arrow
-    sectionsButton.setButtonText ((all || viewMode == -2 ? "Sections" : "Sections " + juce::String (shownCount) + "/" + juce::String ((int) rows.size())) + " " + arrow);
-    sectionsButton.setEnabled (viewMode != -2);
+    sectionsButton.setButtonText ((all ? "Sections" : "Sections " + juce::String (shownCount) + "/" + juce::String ((int) rows.size())) + " " + arrow);
     for (int i = 0; i < (int) rows.size(); ++i)
         rows[(size_t) i].container->setVisible (isRowShown (i));
-    macroPage->setVisible (viewMode == -2);
-    if (viewMode == -2) macroPage->refreshTargets();
     int mask = 0;
     for (int i = 0; i < (int) rowOn.size(); ++i) if (rowOn[(size_t) i]) mask |= 1 << i;
-    processor.setSynthRowsMask (viewMode == -2 ? 0 : (all ? 0 : mask));
+    processor.setSynthRowsMask (all ? 0 : mask);
     resized();
     repaint();
 }
@@ -1471,12 +1380,10 @@ void SynthPanel::resized()
     tabs.removeFromLeft (14);
     sectionsButton.setBounds (tabs.removeFromLeft (112).reduced (0, 1));
     area.removeFromTop (6);
-    macroPage->setBounds (area);
 
     std::vector<Row*> shown;
-    if (viewMode != -2)
-        for (int i = 0; i < (int) rows.size(); ++i)
-            if (isRowShown (i)) shown.push_back (&rows[(size_t) i]);
+    for (int i = 0; i < (int) rows.size(); ++i)
+        if (isRowShown (i)) shown.push_back (&rows[(size_t) i]);
     if (shown.empty())
         return;
 
@@ -1502,7 +1409,7 @@ void SynthPanel::resized()
     }
     if (spareH > 0 && stretchy > 0)
     {
-        const int each = juce::jmin (spareH / stretchy, viewMode >= 0 ? 150 : 70);
+        const int each = juce::jmin (spareH / stretchy, 70);
         for (size_t i = 0; i < shown.size(); ++i)
         {
             bool can = false;
@@ -1517,7 +1424,7 @@ void SynthPanel::resized()
         if (std::find (shown.begin(), shown.end(), &row) == shown.end())
             layoutRow (row, row.naturalWidth, row.naturalHeight);
     float y = (float) area.getY() + juce::jmax (0.0f, (float) spareH * scale * 0.5f);
-    const int gapExtra = viewMode < 0 && shown.size() > 1 && spareH > 0 ? juce::jmin (spareH / (int) (shown.size() - 1), 10) : 0;
+    const int gapExtra = shown.size() > 1 && spareH > 0 ? juce::jmin (spareH / (int) (shown.size() - 1), 10) : 0;
     for (size_t i = 0; i < shown.size(); ++i)
     {
         auto* row = shown[i];

@@ -49,14 +49,45 @@ Every build copies the plug-in into `~/Library/Audio/Plug-Ins/Components`
   Hoffman Audio → Cuttlefish. If it is missing, Logic Pro → Settings →
   Plug-in Manager → select Cuttlefish → *Reset & Rescan Selection*, or restart Logic.
 
-## The panel
+## Two screens, one sound
 
-Controls sit in fixed rows that follow the signal path, each row captioned and
-colour-coded (knob color = row). The tabs above them switch between
-**MACROS** (six big knobs every sound answers: Brightness, Movement, Grit,
+The header switches between **Simple** and **Advanced**. Both edit the sound
+that is playing; they differ in how much of it they show.
+
+**Simple** is the whole instrument at the level of "what kind of sound do you
+want", for someone who has never seen a synthesizer (`Source/HomeView.*`). It
+took the place of the old Home screen and of the page of macro knobs:
+
+- *Left, My sounds:* the sounds the player kept, there as soon as the screen
+  opens, newest first (and the starter sounds on a second tab). One click plays
+  one. **Keep this sound** puts the playing sound in the list, as a file in the
+  library's `My Sounds` folder; an unchanged sound is not kept twice.
+- *Middle, how a sound is made, as three numbered steps down a line:* **1**
+  pick a kind (Pad, Keys, Bass, Lead, Pluck, Bell, Texture); **2** five new
+  sounds grow as the family tree, click a block to hear it; **3** **Grow five
+  more like this**, as different as *A little / Some / A lot* says (the same
+  button stops a batch that is growing).
+- *Right, Make it yours:* six big dials that mean the same on every sound
+  (**Bright**, **Movement** and **Grit** are the macros; **Reverb**, **Delay**
+  and **Volume** are the real mixes and the master level), **Pluck** and
+  **Pad** (one click reshapes the envelopes: a quick start and a short ring, or
+  a slow start, held, with a long tail; one undo step), and **Life** with its
+  level, its **Speed** and **Freeze**. *Show every knob* opens Advanced.
+
+Nothing on it mentions models, prompts, envelopes or filters. How other
+instruments do this was looked at first: Arturia's Pigments Play view and
+Analog Lab (the same four macros on every preset, plus delay and reverb),
+Synplant (a seed, branches, replant the one you like; the detail on another
+page) and Spitfire LABS (two sliders and one knob).
+`StacksUiKit --simple-check` works the screen as a player would.
+
+**Advanced** is every knob. Controls sit in fixed rows that follow the signal
+path, each row captioned and colour-coded (knob color = row). **ALL** shows
+every row at once, scaled to fit, and **Sections** hides the ones not needed;
+the rest grow to fill the panel. The six macros (Brightness, Movement, Grit,
 Space, Width, Length, each wired per patch by the model or by sensible
-defaults), **ALL** (every row at once, scaled to fit) and one row at a time,
-enlarged to fill the panel:
+defaults) are sources like any other: pick one under MORE in the modulators
+and its knob sits beside what it is wired to.
 
 1. **SOUND** — Osc A, B and C (morphing wavetables, importable "User 1-4"
    tables via each oscillator's Shape cell, and **Custom**: a table the AI or
@@ -156,7 +187,7 @@ to set up; Settings shows the connected scale.
 
 ## Growing sounds
 
-Home grows five sounds from a kind (Pad, Keys...) or from a sound you pick.
+The Simple screen grows five sounds from a kind (Pad, Keys...) or from the sound that is playing.
 Every batch lands in the **family tree**: generations as columns, each block
 joined to the sounds it grew from, the newest batch dropping in at the right.
 Drag the empty space to look back, pinch or Cmd-scroll to zoom, click any
@@ -177,7 +208,7 @@ the envelope class, connections, LFO shapes, effects on and their modes, the
 chain order, the arpeggiator, the sampler) sets targets per mode, and a child
 that lands too close is repaired with directed idea moves, not noise.
 
-**Life** (Off, 1 to 5; on Home and in the header) is a way of finding new
+**Life** (Off, 1 to 5; on the Simple screen and in the header) is a way of finding new
 sounds: while you play, the sound travels away from the preset, and **Freeze**
 keeps wherever it has got to.
 

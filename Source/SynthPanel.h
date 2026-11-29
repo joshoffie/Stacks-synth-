@@ -119,7 +119,7 @@ public:
 
     void beginAssign (int source);
     void endAssign();
-    void setView (int rowIndex);                              // -1 = all rows, -2 = the macros page, i = only that row
+    void setView (int rowIndex);                              // negative = all rows, i = only that row
     void toggleRow (int rowIndex);                            // a section chip: on or off; the rows on show share the space
     bool isRowShown (int rowIndex) const;
     ModulatorsPanel* modulatorsPanel() const                  { return modulators.get(); }
@@ -130,7 +130,6 @@ public:
 
 private:
     class RowContainer;
-    class MacroPage;
     struct Section
     {
         juce::String title;
@@ -180,10 +179,8 @@ private:
     std::vector<std::unique_ptr<Section>> sections;
     std::vector<Row> rows;
     std::unique_ptr<ModulatorsPanel> modulators;
-    std::vector<std::unique_ptr<juce::TextButton>> viewButtons;   // MACROS and ALL
+    std::vector<std::unique_ptr<juce::TextButton>> viewButtons;   // ALL
     juce::TextButton sectionsButton { "Sections " + juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xbe")) };               // which sections ALL shows
-    std::unique_ptr<MacroPage> macroPage;
-    int viewMode = -1;                                        // -2 = the macros page, otherwise the rows in `rowOn` share the space
     std::vector<bool> rowOn;                                  // one flag per row
     void applyRows();                                         // visibility, chips and layout from `rowOn`
     int assigningSource = -1;

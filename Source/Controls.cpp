@@ -397,7 +397,7 @@ void ParamKnob::updateCaption()
     }
     else
     {
-        label.setText (s.name, juce::dontSendNotification);
+        label.setText (captionOverride.isNotEmpty() ? captionOverride : juce::String (s.name), juce::dontSendNotification);
         colour = movedByLife ? colours::life : large ? colours::text : colours::muted;   // Life's colour on the name of everything it is moving
     }
     label.setColour (juce::Label::textColourId, isEnabled() ? colour : colour.withAlpha (0.35f));
@@ -466,6 +466,12 @@ std::unique_ptr<juce::AccessibilityHandler> ParamKnob::createAccessibilityHandle
             if (assignMode && onAssignClick)
                 onAssignClick (paramIndex);
         }));
+}
+
+void ParamKnob::setCaption (const juce::String& text)
+{
+    captionOverride = text;
+    updateCaption();
 }
 
 void ParamKnob::setLarge (bool isLarge)
