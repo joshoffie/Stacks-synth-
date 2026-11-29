@@ -1,4 +1,5 @@
 #include "Controls.h"
+#include "PluginProcessor.h"
 #include "Life.h"
 #include "Skin.h"
 #include "StacksLookAndFeel.h"
@@ -154,7 +155,7 @@ private:
 
 //==============================================================================
 ParamKnob::ParamKnob (juce::AudioProcessorValueTreeState& apvts, const ParamSpec& spec, bool isCompact)
-    : paramIndex (paramIndexForId (spec.id)), compact (isCompact)
+    : paramIndex (paramIndexForId (spec.id)), compact (isCompact), state (apvts)
 {
     label.setText (spec.name, juce::dontSendNotification);
     label.setJustificationType (juce::Justification::centred);
@@ -250,7 +251,7 @@ void ParamKnob::updateTooltip()
             << "\nClick a ring to open its source, drag it to set the depth, right-click the knob for the list.";
     }
     if (movedByLife)
-        tip << "\n\nLife is moving this. The green dot is where it is right now; the knob stays where you set it.";
+        tip << "\n\nLife is moving this. The green dot is where it is right now; the knob stays where you set it. Right-click to take it from Life.";
     slider.setTooltip (tip);
 }
 
@@ -283,10 +284,23 @@ void ParamKnob::showModulationMenu()
             menu.addItem (300, "Remove all modulation on " + name);
         }
     }
+    // Which knobs Life moves is the player's to say, here: its usual ones can be taken from it, and any
+    // other continuous knob given to it. It holds for every sound.
+    if (auto* processor = dynamic_cast<StacksAudioProcessor*> (&state.processor); processor != nullptr && processor->lifeCanMove (paramIndex))
+    {
+        menu.addSeparator();
+        menu.addItem (400, "Life may move " + name, true, processor->lifeMoves (paramIndex));
+    }
     juce::Component::SafePointer<ParamKnob> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe] (int result)
     {
         if (safe == nullptr || result <= 0) return;
+        if (result == 400)
+        {
+            if (auto* processor = dynamic_cast<StacksAudioProcessor*> (&safe->state.processor))
+                processor->setLifeMoves (safe->paramIndex, ! processor->lifeMoves (safe->paramIndex));
+            return;
+        }
         auto& mods = safe->modulations;
         if (result >= 300)
         {
@@ -782,7 +796,7 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
     caption.setFont (StacksLookAndFeel::font (11.0f, true));
     caption.setColour (juce::Label::textColourId, colours::muted);
     caption.setJustificationType (juce::Justification::centredRight);
-    caption.setTooltip ("Life: the sound travels while you play. Each wavetable moves from its own wave through one newly invented wave after another, about every twenty seconds, and the filter and the rest go with it: the longer you play, the further from the preset. Freeze keeps what you find. Everything Life is moving is marked in green: the wave displays, and the name and a green dot on each knob. Off is the preset exactly; 1 stays close, 5 goes anywhere.");
+    caption.setTooltip ("Life: the sound travels while you play. Each wavetable moves from its own wave through one newly invented wave after another, about every twenty seconds, and the filter and the rest go with it: the longer you play, the further from the preset. Freeze keeps what you find. Everything Life is moving is marked in green: the wave displays, and the name and a green dot on each knob. Right-click any knob to say whether Life may move it; Life Speed (in VOICE) sets how fast it all travels. Off is the preset exactly; 1 stays close, 5 goes anywhere.");
     if (! compact) addAndMakeVisible (caption);
     const int count = compact ? 1 : Life::kLevels + 1;
     for (int i = 0; i < count; ++i)
@@ -793,7 +807,7 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
         b->setMouseClickGrabsKeyboardFocus (false);
         b->setColour (juce::TextButton::buttonOnColourId, colours::life);   // Life's colour: the same green marks everything it is moving
         b->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-        b->setTooltip (compact ? "Life: the sound travels while you play. Each wavetable moves from its own wave through one newly invented wave after another, about every twenty seconds, and the filter and the rest go with it: the longer you play, the further from the preset. Freeze keeps what you find. Everything Life is moving is marked in green: the wave displays, and the name and a green dot on each knob. Off is the preset exactly. Click to pick an amount, 1 (stays close) to 5 (goes anywhere)."
+        b->setTooltip (compact ? "Life: the sound travels while you play. Each wavetable moves from its own wave through one newly invented wave after another, about every twenty seconds, and the filter and the rest go with it: the longer you play, the further from the preset. Freeze keeps what you find. Everything Life is moving is marked in green: the wave displays, and the name and a green dot on each knob. Right-click any knob to say whether Life may move it; Life Speed (in VOICE) sets how fast it all travels. Off is the preset exactly. Click to pick an amount, 1 (stays close) to 5 (goes anywhere)."
                                : i == 0 ? "Off: the preset exactly" : "Life " + juce::String (i) + (i == 1 ? ": stays close to the preset" : i == 5 ? ": travels anywhere" : ""));
         if (compact)
         {
@@ -806,8 +820,19 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
                 menu.addItem (1, "Off: the preset exactly", true, level() == 0);
                 static const char* const names[] = { "1  barely there", "2  gentle", "3  noticeable", "4  restless", "5  a lot" };
                 for (int l = 1; l <= Life::kLevels; ++l) menu.addItem (l + 1, names[l - 1], true, level() == l);
+                if (auto* processor = dynamic_cast<StacksAudioProcessor*> (&apvts.processor))
+                {
+                    menu.addSeparator();
+                    menu.addSectionHeader ("Right-click any knob to say whether Life may move it");
+                    menu.addItem (100, "Back to the knobs Life usually moves", ! processor->lifeKnobsAreUsual());
+                }
                 menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (buttons[0].get()),
-                                    [safe = juce::Component::SafePointer<LifeSwitch> (this)] (int r) { if (safe != nullptr && r > 0) safe->setLevel (r - 1); });
+                                    [safe = juce::Component::SafePointer<LifeSwitch> (this)] (int r)
+                                    {
+                                        if (safe == nullptr || r <= 0) return;
+                                        if (r == 100) { if (auto* processor = dynamic_cast<StacksAudioProcessor*> (&safe->apvts.processor)) processor->resetLifeKnobs(); return; }
+                                        safe->setLevel (r - 1);
+                                    });
             };
         }
         else b->onClick = [this, i] { setLevel (i); };

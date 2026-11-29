@@ -201,9 +201,31 @@ The speed of LFO 1 and 2 is no part of the journey: it only wobbles, by a tenth
 at most at level 5 and the same wherever the Rate knob is set, so an LFO is
 alive and never changes tempo.
 
+**Life Speed** (a knob in VOICE) sets how fast the journey runs, and nothing
+else does: the pace is steady, the same held or played. 1 is the usual pace (six
+keyframes of a small table a second, a new destination every twenty seconds at
+level 5), 0.1 a tenth of it, and the top, 80, takes a small table through a new
+keyframe every two milliseconds, in real time at any buffer size from 128 to
+2048 samples. For that the ring of keyframes is longer (up to 32, within sixteen
+megabytes a table) and the maker runs ahead of the audio by two buffers' worth
+and at least a thirtieth of a second; the voices read along the ring sample by
+sample, so a buffer may go through twenty keyframes without a step. A bigger
+table costs more to make and is taken through fewer (250 a second at sixteen
+frames). At the top the maker's thread uses about 40% of one core for two
+oscillators; at 1, under 3%. (`StacksUiKit --life-speed` measures it.)
+
+**Which knobs Life moves is the player's to say.** Right-click a knob: "Life may
+move ..." takes one of its usual knobs from it, or gives it any other continuous
+knob (all but the master volume and Life's own Speed), which then wanders a
+twentieth of its travel and is moved an eighth either way by a destination. A
+knob taken or given while it plays eases over a third of a second. The choice is
+a setting of the copy, not of a sound: it holds for every sound, is kept in the
+shared settings and reaches every open instance at once. The Life button's menu
+has "Back to the knobs Life usually moves".
+
 What Life is changing is always plain to see, in one colour used for nothing
 else (`colours::life`, a spring green; the Life button is lit in it): each of
-the seventeen knobs it moves has its name in green and a green dot on its ring
+the knobs it moves has its name in green and a green dot on its ring
 where the engine has it now, the knob itself staying where it was set; the
 wave display of every table it is reshaping is marked LIFE and glows green;
 and the LFO 1 and LFO 2 tabs carry a green dot, so an LFO on a tab that is not
@@ -215,20 +237,23 @@ twelve times a second; the wave at the morph position is one bright line that
 glides between the frames; under Life the frames in front hide the ones behind,
 so a busy table reads as one surface. A display asks to be painted only when
 its wave has moved a tenth of a pixel, so the three of them take a few percent
-of one core while Life plays. Level 1 goes 15% of the way to wherever the journey is and runs it at half
+of one core while Life plays.
+
+Level 1 goes 15% of the way to wherever the journey is and runs it at half
 speed; 5 goes all the way. It runs only while something sounds.
 
 A background thread makes the journey's keyframes one after another (six a
-second, a third of a millisecond each) and the audio thread carries them on a
-ring of four: voices read between the two the position is between, each new one
-goes into the slot behind them, and the position waits rather than run into one
+second at Life Speed 1, a third of a millisecond each) and the audio thread
+carries them on a ring: voices read between the two the position is between,
+each new one takes the place of one the position has passed, and the position
+waits rather than run into one
 that has not arrived. Off is the preset exactly. Switching Life off and on
 starts a new journey from the preset.
 
 **Freeze** (beside Life) holds everything Life is doing: where each table has
 got to and where every knob had travelled. Nothing moves until it is clicked
 again, and every note reads the same wave. A place on a journey is a few
-numbers, kept with the project and the patch; loaded another day, in another
+numbers (and where each knob was, by name), kept with the project and the patch; loaded another day, in another
 copy, it is the same wave sample for sample. Let go, the journey carries on
 from there.
 (`Source/LifeShapes.h`, the journey in `Source/Wavetable.cpp`, the knobs in

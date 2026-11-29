@@ -31,7 +31,7 @@ struct TableRef
 // you play, each into the slot behind the one being read).
 struct LifeRing
 {
-    static constexpr int kSlots = 4;
+    static constexpr int kSlots = 32;   // room for the keyframes a fast journey needs made ahead; a slow one keeps four on it
     const TableRef* table = nullptr;   // the table these shapes are of; a voice reading any other table uses that table's own three
     const float* slot[kSlots] {};      // each [frame][level][kStride]; a slot with nothing made yet is the table itself
     const float* level[kSlots] {};     // each [frame][Tables::kLifeComp]: the gain that makes that shape as loud as the table through a low-pass (Tables::lifeLevel; null: 1)

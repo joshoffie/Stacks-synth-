@@ -241,6 +241,15 @@ public:
     bool canRedo() const                                   { return ! redoStack.empty(); }
     void pushUndoSnapshot();                               // before a change made outside applyPatch (a dragged chain, a sample)
 
+    // Which knobs Life may move: its usual ones unless the player says otherwise (right-click a knob). A
+    // setting of this copy of Stacks, not of a sound: it holds for every sound and every open instance.
+    bool lifeCanMove (int paramIndex) const                { return Life::canMove (paramIndex); }
+    bool lifeMoves (int paramIndex) const                  { return paramIndex >= 0 && paramIndex < kNumParams && lifeMay[(size_t) paramIndex].load (std::memory_order_relaxed) != 0; }
+    void setLifeMoves (int paramIndex, bool);
+    bool lifeKnobsAreUsual() const;                        // nothing taken from Life and nothing given to it
+    void resetLifeKnobs();                                 // back to its usual ones
+    void seedLifeKnobs (const juce::String& choices);      // for the checks: these choices in this copy only, nothing read from or written to the settings
+
     // Calm mode: no live knob markers or LFO playhead. Persisted.
     bool calmMode() const                                  { return calm; }
     void setCalmMode (bool);
@@ -374,6 +383,9 @@ private:
     std::array<std::atomic<float>, kNumParams> liveValues {};
     std::atomic<float> lifeShapeAmtShown { 0.0f };
     std::array<std::atomic<float>, kNumOscs> lifeShapePosShown {};
+    std::array<std::atomic<juce::uint8>, kNumParams> lifeMay {};   // the knobs Life may move, read by the audio thread
+    void loadLifeKnobs (const juce::String& choices);              // "id=1;id=0": what the player changed from the usual
+    bool lifeKnobsFixed = false;                                   // seedLifeKnobs: this copy keeps its own
     std::array<std::atomic<float>, Life::kTargets> lifeOffsetShown {};   // where Life has each of its knobs now, for Freeze to catch
     LifeShapes lifeShapes;                                // makes new shapes for the tables while they play
     struct LifeHold { bool on = false; uint32_t key[kNumOscs] {}, home[kNumOscs] {}; float t[kNumOscs] {}; float offset[Life::kTargets] {}; };   // per oscillator: the keyframe its table's journey has reached, how far past it, and where the journey set out; where every knob was

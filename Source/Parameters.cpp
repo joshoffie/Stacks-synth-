@@ -1,4 +1,5 @@
 #include "Parameters.h"
+#include <cstring>
 
 namespace stacks
 {
@@ -288,7 +289,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 
     for (const auto& s : paramSpecs())
     {
-        const juce::ParameterID pid { s.id, 1 };
+        const juce::ParameterID pid { s.id, std::strcmp (s.id, "life_speed") == 0 ? 2 : 1 };   // a parameter added later says so, so a host keeps the order of the ones it knew
 
         switch (s.kind)
         {

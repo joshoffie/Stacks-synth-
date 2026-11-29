@@ -86,6 +86,7 @@ public:
     void setMovedByLife (bool);                        // Life is moving this knob: its caption and its live marker wear Life's colour, with or without modulation
     int parameterIndex() const { return paramIndex; }
     float liveShown() const noexcept { return liveNorm; }   // where the live marker is drawn, 0..1 of the knob's travel; -1 = none (for checks)
+    void showMenu() { showModulationMenu(); }          // the right-click menu (tools)
 
     void resized() override;
     void paint (juce::Graphics&) override;
@@ -138,6 +139,7 @@ private:
     bool compact = false, large = false, assignMode = false, dragOver = false, showingValue = false, flashing = false;
     float liveNorm = -1.0f;                          // -1 = none
     bool movedByLife = false;
+    juce::AudioProcessorValueTreeState& state;        // for the right-click menu's Life choice (the processor keeps it)
     float writtenNorm = -1.0f, writtenFromNorm = 0.0f, writtenReal = 0.0f;   // the engine's value in progress; -1 = none
     double writtenStartMs = 0.0;
     juce::Colour assignColour, dragColour;

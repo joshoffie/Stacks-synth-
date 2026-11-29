@@ -8,6 +8,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <functional>
+#include <sys/resource.h>
 
 #include "Skin.h"
 #include "HomeView.h"
@@ -858,7 +859,7 @@ static int lifeKnobs (const juce::File& file, int level, int seconds)
             buffer.clear();
             p->processBlock (buffer, midi);
             for (int i = 0; i < kNumParams; ++i)
-                if (Life::isTarget (i)) { const float v = p->liveValue (i); lowest[(size_t) i] = juce::jmin (lowest[(size_t) i], v); highest[(size_t) i] = juce::jmax (highest[(size_t) i], v); }
+                if (p->lifeMoves (i)) { const float v = p->liveValue (i); lowest[(size_t) i] = juce::jmin (lowest[(size_t) i], v); highest[(size_t) i] = juce::jmax (highest[(size_t) i], v); }
             for (int k = 0; k < 2; ++k)
             {
                 const float phase = p->lfoDisplayPhase (k);
@@ -879,12 +880,101 @@ static int lifeKnobs (const juce::File& file, int level, int seconds)
     std::printf ("Life %d, %d seconds, %s\n", level, seconds, file.getFileName().toRawUTF8());
     std::printf ("%-16s %10s %10s %10s\n", "knob", "preset", "lowest", "highest");
     for (int i = 0; i < kNumParams; ++i)
-        if (Life::isTarget (i))
+        if (p->lifeMoves (i))
             std::printf ("%-16s %10.3f %10.3f %10.3f\n", spec ((P) i).name, (double) patch->get ((P) i), (double) lowest[(size_t) i], (double) highest[(size_t) i]);
     for (int k = 0; k < 2; ++k)
         std::printf ("LFO %d ran at %.2f to %.2f Hz (counted over %d-second stretches; the preset says %.2f Hz, sync %d)\n", k + 1, (double) slowest[k], (double) fastest[k], window,
                      (double) patch->get (lfoRateParam (k)), (int) patch->get (lfoSyncParam (k)));
     return 0;
+}
+
+// What Life Speed costs and whether it keeps the pace it is asked for. Plays a held chord in real time
+// (blocks of audio at the rate a host asks for them, the keyframes made on Life's own thread between them)
+// at several speeds and prints, for each: the keyframes a second oscillator A's table was asked to go
+// through and went through, what the audio thread and the rest of the process used of one core, and
+// whether the sound has any clicks (its sharpest corner against its usual sharp corners: a click stands
+// far out).
+//   StacksUiKit --life-speed [patch.json] [seconds each 6] [block 512]
+static int lifeSpeed (const juce::File& file, int seconds, int block)
+{
+    using namespace stacks;
+    if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        return 2;
+    }
+    int failures = 0;
+    auto check = [&] (bool ok, const juce::String& what) { std::printf ("  %s  %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+    const auto patch = file.existsAsFile() ? Patch::fromJson (file.loadFileAsString()) : std::optional<Patch>();
+    const double sr = 48000.0;
+    auto cpuSeconds = []
+    {
+        struct rusage u {};
+        getrusage (RUSAGE_SELF, &u);
+        return (double) u.ru_utime.tv_sec + (double) u.ru_utime.tv_usec * 1.0e-6 + (double) u.ru_stime.tv_sec + (double) u.ru_stime.tv_usec * 1.0e-6;
+    };
+    std::printf ("%s, blocks of %d samples, a held chord, Life at 5, %d seconds at each speed, in real time\n", patch ? file.getFileName().toRawUTF8() : "a new sound", block, seconds);
+    std::printf ("  Speed   keyframes a second: asked  went     a new table every   audio thread   the rest (Life's maker)   sharpest corner / usual\n");
+    double topWent = 0.0, topAsked = 0.0, topCorner = 0.0, plainCorner = 0.0, topAudio = 0.0;
+    for (float speed : { 1.0f, 8.0f, 30.0f, 80.0f })
+    {
+        auto p = std::make_unique<StacksAudioProcessor>();
+        p->prepareToPlay (sr, block);
+        p->seedLife (4242);
+        if (patch) p->applyPatch (*patch);
+        auto set = [&] (P param, float real) { if (auto* q = p->apvts.getParameter (paramId (param))) q->setValueNotifyingHost (q->convertTo0to1 (real)); };
+        set (P::life, 5.0f);
+        set (P::life_speed, speed);
+        const int wave = juce::jlimit (0, WavetableBank::kNumBuiltIn - 1, (int) p->apvts.getRawParameterValue (paramId (P::oscA_wave))->load());
+        const int frames = p->builtInWavetables().ref (wave).frames;
+        const double asked = juce::jmin (LifeShapes::maxKeysPerSecond (frames), (double) Life::pace (5) * (double) speed / Tables::walkStep (frames));
+        juce::AudioBuffer<float> buffer (2, block);
+        std::vector<float> mono;
+        const int warm = (int) (2.0 * sr / block), total = warm + (int) ((double) seconds * sr / block);
+        double firstKey = -1.0, lastKey = -1.0, audio = 0.0, cpu0 = 0.0, wall0 = 0.0;
+        const double began = juce::Time::getMillisecondCounterHiRes();
+        for (int b = 0; b < total; ++b)
+        {
+            juce::MidiBuffer midi;
+            if (b == 0) for (int n : { 48, 55, 64 }) midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+            buffer.clear();
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            p->processBlock (buffer, midi);
+            const double t1 = juce::Time::getMillisecondCounterHiRes();
+            if (b == warm) { cpu0 = cpuSeconds(); wall0 = t1; audio = 0.0; }
+            if (b >= warm)
+            {
+                audio += t1 - t0;
+                for (int i = 0; i < block; ++i) mono.push_back (0.5f * (buffer.getSample (0, i) + buffer.getSample (1, i)));
+                const auto view = p->lifeShown (0);
+                if (view.idea[0] != LifeShapes::kNone)
+                {
+                    const double key = (double) view.idea[0] + (double) view.t;
+                    if (firstKey < 0.0) firstKey = key;
+                    lastKey = key;
+                }
+            }
+            const double due = began + 1000.0 * (double) (b + 1) * (double) block / sr;   // the next block when a host would ask for it
+            while (juce::Time::getMillisecondCounterHiRes() < due) juce::Thread::sleep (1);
+        }
+        const double wall = (juce::Time::getMillisecondCounterHiRes() - wall0) / 1000.0, cpu = cpuSeconds() - cpu0;
+        const double went = (lastKey - firstKey) / wall;
+        // corners: the second difference of the sound. A click is one corner far sharper than the sharp corners the sound has all the time.
+        std::vector<float> corners;
+        float sharpest = 0.0f;
+        for (size_t i = 2; i < mono.size(); ++i) { const float c = std::abs (mono[i] - 2.0f * mono[i - 1] + mono[i - 2]); corners.push_back (c); sharpest = juce::jmax (sharpest, c); }
+        std::sort (corners.begin(), corners.end());
+        const float usual = corners.empty() ? 1.0f : juce::jmax (1.0e-9f, corners[(size_t) ((double) (corners.size() - 1) * 0.999)]);
+        std::printf ("  %5.1f   %24.1f  %6.1f   %14.1f ms   %10.1f%%   %20.1f%%   %18.1f\n", (double) speed, asked, went, went > 0.0 ? 1000.0 / went : 0.0,
+                     100.0 * audio / 1000.0 / wall, 100.0 * juce::jmax (0.0, cpu - audio / 1000.0) / wall, (double) (sharpest / usual));
+        if (speed == 1.0f) plainCorner = sharpest / usual;
+        if (speed == 80.0f) { topWent = went; topAsked = asked; topCorner = sharpest / usual; topAudio = 100.0 * audio / 1000.0 / wall; }
+    }
+    check (topWent > 0.9 * topAsked, "at the top speed the table goes through at least nine tenths of the keyframes asked of it, in real time");
+    check (topCorner < 3.0 * juce::jmax (2.0, plainCorner), "and the sound has no clicks: its sharpest corner stands no further out than at Speed 1");
+    check (topAudio < 25.0, "with the audio thread under a quarter of one core for a three-note chord");
+    std::printf ("%s\n", failures == 0 ? "LIFE SPEED CHECK PASSED" : "LIFE SPEED CHECK FAILED");
+    return failures == 0 ? 0 : 1;
 }
 
 // Whether Life leaves the two ears alike. Plays a patch with Life on and prints, second by second, how
@@ -1156,6 +1246,39 @@ static int markerCheck (const juce::File& pictures)
             auto area = inPicture (*panel);
             area = area.withHeight ((int) (24.0f * scale)).withWidth ((int) (160.0f * scale));   // the LFO 1 and LFO 2 tabs
             check (lifePixels (on, area) >= 20, "the LFO 1 and LFO 2 tabs carry Life's dot, so LFO 2's speed shows whichever tab is open");
+        }
+    }
+
+    // The player's choice (right-click a knob): the cutoff taken from Life loses its green and stops moving,
+    // A Fine given to it gains it; every copy open hears of it at once; and back to the usual ones again.
+    {
+        auto second = std::make_unique<StacksAudioProcessor>();
+        ParamKnob* cutoff = nullptr; ParamKnob* fine = nullptr; ParamKnob* speed = nullptr;
+        for (auto* k : knobs)
+        {
+            if (k->parameterIndex() == (int) P::filter_cutoff) cutoff = k;
+            if (k->parameterIndex() == (int) P::oscA_fine) fine = k;
+            if (k->parameterIndex() == (int) P::life_speed) speed = k;
+        }
+        check (cutoff != nullptr && fine != nullptr && speed != nullptr, "the Cutoff, A Fine and Life Speed knobs are on the screen");
+        if (cutoff != nullptr && fine != nullptr && speed != nullptr)
+        {
+            check (lifePixels (on, inPicture (*speed)) == 0 && ! p->lifeCanMove ((int) P::life_speed), "Life's own Speed is not a knob it can be given");
+            p->setLifeMoves ((int) P::filter_cutoff, false);
+            p->setLifeMoves ((int) P::oscA_fine, true);
+            pump (25);
+            auto chosen = shoot ("life on, the player's knobs");
+            const float cutoffNow = p->liveValue ((int) P::filter_cutoff), set = p->apvts.getRawParameterValue ("filter_cutoff")->load();
+            check (lifePixels (chosen, inPicture (*cutoff)) == 0 && std::abs (cutoffNow - set) < 1.0e-3f * set, "taken from Life, the Cutoff has no green and sits exactly where it is set");
+            check (lifePixels (chosen, inPicture (*fine)) >= 12 && fine->liveShown() >= 0.0f, "given to Life, A Fine is drawn in green with its dot");
+            check (! second->lifeMoves ((int) P::filter_cutoff) && second->lifeMoves ((int) P::oscA_fine) && ! p->lifeKnobsAreUsual(), "another open copy has the same choice at once");
+            auto third = std::make_unique<StacksAudioProcessor>();
+            check (! third->lifeMoves ((int) P::filter_cutoff) && third->lifeMoves ((int) P::oscA_fine), "and a copy opened later starts with it");
+            p->resetLifeKnobs();
+            pump (25);
+            auto usual = shoot ("life on, the usual knobs again");
+            check (p->lifeKnobsAreUsual() && second->lifeKnobsAreUsual() && lifePixels (usual, inPicture (*cutoff)) >= 12 && lifePixels (usual, inPicture (*fine)) == 0,
+                   "back to the usual knobs: the Cutoff is Life's again, A Fine is not");
         }
     }
 
@@ -1431,7 +1554,7 @@ static int keysCheck()
 
 int main (int argc, char** argv)
 {
-    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check" && juce::String (argv[1]) != "--wave-motion"))
+    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check" && juce::String (argv[1]) != "--wave-motion" && juce::String (argv[1]) != "--life-speed"))
     {
         std::printf ("usage: StacksUiKit <output directory> [scale] [preset.json]   (screens labeled with skin file names)\n"
                      "       StacksUiKit --export-skin <output directory> [scale]\n"
@@ -1444,6 +1567,7 @@ int main (int argc, char** argv)
                      "       StacksUiKit --marker-check [folder for pictures] (everything Life is moving is drawn in Life's green, and nothing else; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --wave-motion [patch.json] [level] [seconds]                     (how smoothly a wave display follows a table Life is reshaping; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-knobs <patch.json> [level] [seconds]                      (where Life takes each of its knobs, and how fast LFO 1 and 2 really ran; needs CFFIXED_USER_HOME too)\n"
+                     "       StacksUiKit --life-speed [patch.json] [seconds each] [block]                 (Life Speed in real time: the pace it keeps, what it costs, whether it clicks; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-ears <patch.json> [level] [seconds]                       (how far the sound leans to one ear with Life on, with each effect taken out in turn; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --reverb-ears <patch.json>                                       (the reverb's level in each ear, a held note at a time; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-probe <patch.json> [level] [seconds] [freeze at second]   (how loud and bright a patch stays with Life on; needs CFFIXED_USER_HOME too)\n"
@@ -1467,6 +1591,9 @@ int main (int argc, char** argv)
     if (juce::String (argv[1]) == "--wave-motion")
         return waveMotion (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File(), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
                            argc > 4 ? juce::String (argv[4]).getIntValue() : 60);
+    if (juce::String (argv[1]) == "--life-speed")
+        return lifeSpeed (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File(), argc > 3 ? juce::String (argv[3]).getIntValue() : 6,
+                          argc > 4 ? juce::String (argv[4]).getIntValue() : 512);
     if (juce::String (argv[1]) == "--reverb-ears" && argc > 2)
         return reverbEars (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
     if (juce::String (argv[1]) == "--life-ears" && argc > 2)

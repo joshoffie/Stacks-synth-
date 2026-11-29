@@ -48,6 +48,7 @@ struct VoiceContext
     float lfoGlobalValue[kNumLfos] {};        // free-running value at block start (used for Random shape)
     float lifeShapeAmt = 0.0f;                // Life: how far every table is blended toward where it has drifted this block (0 = the table exactly)
     float lifeShapePos[kNumOscs] {};          // Life: where on its ring of keyframes each oscillator's table is
+    float lifeShapeStep[kNumOscs] {};         // Life: how far along the ring each table moves per sample of this block (a fast journey goes through several keyframes in one block)
     LifeRing lifeRing[kNumOscs];              // Life: the keyframes on that ring, the next ones arriving while it plays (empty: each table's own three)
     bool lifeHeld = false;                    // Life: frozen, so every note reads the same shape
 };
@@ -280,6 +281,7 @@ private:
     float lifeSpread = 0.0f;                      // that offset as it is now: it eases to nothing while the tables are frozen
     int lifeSlot0[kNumOscs] {}, lifeSlot1[kNumOscs] {};   // the two ring slots each oscillator reads between this sub-block
     float lifeBlend[kNumOscs] {};
+    float lifeBlendStep[kNumOscs] {};             // and how far that blend moves on with every sample
     float subPhase = 0.0f;
     float lfoNotePhase[kNumLfos] {}, lfoHeld[kNumLfos] {};
     SynthParams local;              // this sub-block's modulated copy of the parameters

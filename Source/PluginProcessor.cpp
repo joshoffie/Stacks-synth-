@@ -51,6 +51,10 @@ namespace
         return *shared->file;
     }
 
+    // Every open copy of the plug-in in this process, so a setting changed in one reaches the others at once.
+    juce::CriticalSection& copiesLock()                      { static juce::CriticalSection l; return l; }
+    juce::Array<StacksAudioProcessor*>& copies()             { static juce::Array<StacksAudioProcessor*> a; return a; }
+
     const juce::String kDot = juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  "));
 }
 
@@ -65,6 +69,11 @@ StacksAudioProcessor::StacksAudioProcessor()
     loadThemeFile (libraryRoot().getChildFile ("theme.json"));   // optional recolouring, before any window exists
     tuning = ModelManager::appDataDirectory().getChildFile ("tuning.on").existsAsFile();   // the tuning rig's extra logging (every candidate seen), for whoever tunes the defaults
     refreshTaste();   // the player's ratings so far
+    loadLifeKnobs (settings().getValue ("lifeKnobs"));   // the knobs the player has given to Life or taken from it
+    {
+        const juce::ScopedLock sl (copiesLock());
+        copies().add (this);
+    }
     voiceContext.mts = MTS_RegisterClient();                      // MTS-ESP: retunes to a running master, 12-TET otherwise
     const auto& specs = paramSpecs();
     for (int i = 0; i < kNumParams; ++i)
@@ -118,6 +127,10 @@ StacksAudioProcessor::StacksAudioProcessor()
 
 StacksAudioProcessor::~StacksAudioProcessor()
 {
+    {
+        const juce::ScopedLock sl (copiesLock());
+        copies().removeFirstMatchingValue (this);
+    }
     keyboardState.removeListener (this);
     if (voiceContext.mts != nullptr)
     {
@@ -248,7 +261,7 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
         const bool travelling = lifeShapes.journey (0, moment, travelled);
         life.setJourney (travelling, moment, travelled);
     }
-    life.apply (params, lifeLevel, numSamples, lifeHeld);
+    life.apply (params, lifeLevel, numSamples, lifeHeld, params.get (P::life_speed), lifeMay.data());
     // The tables' own shapes: how far toward where each oscillator's drift has taken its table, and
     // where on its ring of keyframes it is (also shown by the wave displays). The drift only runs
     // while something sounds, and its next keyframes arrive on the ring as it goes.
@@ -275,11 +288,13 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
             else if (auto* user = userWaves.active (wave >= kCustomWave ? UserWavetables::customSlot (o) : wave - WavetableBank::kNumBuiltIn))
                 table = &user->ref;
         }
-        // at most twenty keyframes a second, however hard it is played
-        const float keys = table != nullptr && sounding ? juce::jmin (20.0f * blockSeconds, life.walkSeconds (o) / (float) Tables::walkStep (table->frames)) : 0.0f;
+        // as fast as Life Speed asks, up to what a table of its size can be made at (a keyframe every two milliseconds for a small one)
+        const float keys = table != nullptr && sounding ? juce::jmin ((float) LifeShapes::maxKeysPerSecond (table->frames) * blockSeconds, life.walkSeconds (o) / (float) Tables::walkStep (table->frames)) : 0.0f;
         const LifeShapes::Hold hold { lifeHold.key[o], lifeHold.t[o], lifeHold.home[o] };
-        const float pos = lifeShapes.tick (o, table, keys, blockSeconds, lifeHeld ? &hold : nullptr, voiceContext.lifeRing[o], sounding);
-        voiceContext.lifeShapePos[o] = pos;
+        float moved = 0.0f;
+        const float pos = lifeShapes.tick (o, table, keys, blockSeconds, lifeHeld ? &hold : nullptr, voiceContext.lifeRing[o], sounding, &moved);
+        voiceContext.lifeShapePos[o] = pos - moved;                                 // the voices read from where the block starts
+        voiceContext.lifeShapeStep[o] = numSamples > 0 ? moved / (float) numSamples : 0.0f;   // on to where it ends
         lifeShapePosShown[(size_t) o].store (pos, std::memory_order_relaxed);
     }
     for (int k = 0; k < Life::kTargets; ++k)
@@ -287,7 +302,7 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     const auto nowMs = juce::Time::getMillisecondCounter();
     lifeShapes.heartbeat (nowMs);
     if (isNonRealtime() && lifeLevel > 0)
-        lifeShapes.serve();   // an offline bounce runs ahead of the clock: the next keyframe is made here, in step with it
+        for (int made = 0; made < 4 * LifeShapes::kRing && lifeShapes.serve(); ++made) {}   // an offline bounce runs ahead of the clock: the next keyframes are made here, in step with it
     lastBlockMs.store (nowMs, std::memory_order_relaxed);
 
     std::optional<double> ppq;
@@ -1365,7 +1380,7 @@ void StacksAudioProcessor::setLifeFrozen (bool frozen)
         tree.removeProperty (Patch::lifeHoldProperty(), nullptr);
     else
     {
-        juce::Array<juce::var> shapes, knobs;
+        juce::Array<juce::var> shapes;
         for (int o = 0; o < kNumOscs; ++o)
         {
             float pos = lifeShapePosShown[(size_t) o].load (std::memory_order_relaxed);
@@ -1382,11 +1397,15 @@ void StacksAudioProcessor::setLifeFrozen (bool frozen)
             one.add ((juce::int64) home);
             shapes.add (juce::var (one));
         }
-        for (int k = 0; k < Life::kTargets; ++k)
-            knobs.add ((double) lifeOffsetShown[(size_t) k].load (std::memory_order_relaxed));
+        auto* held = new juce::DynamicObject();   // every knob Life had moved, by name
+        for (int k = 0; k < kNumParams; ++k)
+        {
+            const float offset = lifeOffsetShown[(size_t) k].load (std::memory_order_relaxed);
+            if (std::abs (offset) > 1.0e-7f) held->setProperty (paramSpecs()[(size_t) k].id, (double) offset);
+        }
         auto* obj = new juce::DynamicObject();
         obj->setProperty ("shapes", juce::var (shapes));
-        obj->setProperty ("knobs", juce::var (knobs));
+        obj->setProperty ("knobs", juce::var (held));
         tree.setProperty (Patch::lifeHoldProperty(), juce::JSON::toString (juce::var (obj), true), nullptr);
     }
     reloadLifeHold();
@@ -1413,15 +1432,29 @@ StacksAudioProcessor::LifeHold StacksAudioProcessor::parseLifeHold (const juce::
         h.key[o] = juce::jlimit (LifeShapes::kFirstKey, 0xfff00000u, h.key[o]);   // room for the keyframes after it
         h.home[o] = home < 0 ? h.key[o] : (uint32_t) juce::jlimit ((juce::int64) LifeShapes::kFirstKey, (juce::int64) h.key[o], home);   // an older hold says nothing of where it set out: it is at home
     }
-    // A hold made while Life still moved the delay and reverb mixes has nineteen knobs: those two (the
-    // fourteenth and fifteenth) are left out, and the sound comes back with its own delay and reverb.
+    // Where every knob was, by name. Older holds are a plain list in the order Life's knobs then had:
+    // seventeen of them, or nineteen while it still moved the delay and reverb mixes (those two are left
+    // out, and the sound comes back with its own delay and reverb).
     const auto knobs = parsed["knobs"];
-    const bool nineteen = knobs.isArray() && knobs.size() == 19;
-    for (int k = 0; k < Life::kTargets; ++k)
+    if (auto* named = knobs.getDynamicObject())
     {
-        const int from = nineteen && k >= 13 ? k + 2 : k;
-        if (knobs.isArray() && from < knobs.size())
-            h.offset[k] = juce::jlimit (-1.0f, 1.0f, (float) (double) knobs[from]);
+        for (const auto& entry : named->getProperties())
+        {
+            const int index = paramIndexForId (entry.name.toString());
+            if (index >= 0) h.offset[index] = juce::jlimit (-1.0f, 1.0f, (float) (double) entry.value);
+        }
+    }
+    else if (knobs.isArray())
+    {
+        static const P order[] = { P::oscA_morph, P::oscB_morph, P::oscC_morph, P::oscA_warp_amt, P::fm_amount, P::filter_cutoff, P::filter_res, P::filter_env,
+                                   P::unison_detune, P::unison_spread, P::lfo1_rate, P::lfo2_rate, P::chorus_mix, P::dist_drive, P::char_sat, P::aenv_attack, P::aenv_release };
+        const bool nineteen = knobs.size() == 19;
+        for (int k = 0; k < (int) std::size (order); ++k)
+        {
+            const int from = nineteen && k >= 13 ? k + 2 : k;
+            if (from < knobs.size())
+                h.offset[(int) order[k]] = juce::jlimit (-1.0f, 1.0f, (float) (double) knobs[from]);
+        }
     }
     return h;
 }
@@ -1616,6 +1649,68 @@ void StacksAudioProcessor::clearSample()
     loadedSampleFile.clear();
     apvts.state.getOrCreateChildWithName (Patch::sampleTreeType(), nullptr).removeProperty (Patch::sampleFileProperty(), nullptr);
     labBroadcaster.sendChangeMessage();
+}
+
+//==============================================================================
+// Which knobs Life may move. Kept in the shared settings as what the player changed from Life's usual
+// knobs ("filter_cutoff=0;oscA_fine=1"), and told to every open copy at once.
+void StacksAudioProcessor::loadLifeKnobs (const juce::String& choices)
+{
+    std::array<juce::uint8, (size_t) kNumParams> may {};
+    for (int i = 0; i < kNumParams; ++i) may[(size_t) i] = Life::isTarget (i) ? 1 : 0;
+    for (const auto& item : juce::StringArray::fromTokens (choices, ";", ""))
+    {
+        const int index = paramIndexForId (item.upToFirstOccurrenceOf ("=", false, false).trim());
+        if (index >= 0 && Life::canMove (index))
+            may[(size_t) index] = item.fromFirstOccurrenceOf ("=", false, false).getIntValue() != 0 ? 1 : 0;
+    }
+    for (int i = 0; i < kNumParams; ++i) lifeMay[(size_t) i].store (may[(size_t) i], std::memory_order_relaxed);
+}
+
+void StacksAudioProcessor::seedLifeKnobs (const juce::String& choices)
+{
+    lifeKnobsFixed = true;
+    loadLifeKnobs (choices);
+}
+
+bool StacksAudioProcessor::lifeKnobsAreUsual() const
+{
+    for (int i = 0; i < kNumParams; ++i)
+        if (lifeMoves (i) != Life::isTarget (i)) return false;
+    return true;
+}
+
+void StacksAudioProcessor::setLifeMoves (int paramIndex, bool on)
+{
+    if (! Life::canMove (paramIndex) || lifeMoves (paramIndex) == on)
+        return;
+    lifeMay[(size_t) paramIndex].store (on ? 1 : 0, std::memory_order_relaxed);
+    if (lifeKnobsFixed)
+        return;
+    juce::StringArray changed;
+    for (int i = 0; i < kNumParams; ++i)
+        if (lifeMoves (i) != Life::isTarget (i))
+            changed.add (juce::String (paramSpecs()[(size_t) i].id) + "=" + (lifeMoves (i) ? "1" : "0"));
+    const auto choices = changed.joinIntoString (";");
+    auto& st = settings();
+    st.setValue ("lifeKnobs", choices);
+    st.saveIfNeeded();
+    const juce::ScopedLock sl (copiesLock());
+    for (auto* other : copies())
+        if (other != this && ! other->lifeKnobsFixed) other->loadLifeKnobs (choices);
+}
+
+void StacksAudioProcessor::resetLifeKnobs()
+{
+    loadLifeKnobs ({});
+    if (lifeKnobsFixed)
+        return;
+    auto& st = settings();
+    st.setValue ("lifeKnobs", juce::String());
+    st.saveIfNeeded();
+    const juce::ScopedLock sl (copiesLock());
+    for (auto* other : copies())
+        if (other != this && ! other->lifeKnobsFixed) other->loadLifeKnobs ({});
 }
 
 void StacksAudioProcessor::setCalmMode (bool shouldBeCalm)

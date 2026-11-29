@@ -329,7 +329,7 @@ void ModulatorsPanel::timerCallback()
     for (auto& c : content)
         if (auto* knob = dynamic_cast<ParamKnob*> (c.get()))
         {
-            const bool byLife = lifeOn && knob->isEnabled() && Life::isTarget (knob->parameterIndex());
+            const bool byLife = lifeOn && knob->isEnabled() && processor.lifeMoves (knob->parameterIndex());
             knob->setMovedByLife (byLife);
             if (byLife && live) knob->setLiveValue (processor.liveValue (knob->parameterIndex()));
             else                knob->clearLiveValue();
@@ -338,7 +338,7 @@ void ModulatorsPanel::timerCallback()
     // The tabs of the LFOs whose speed Life is moving carry Life's dot, so it shows whichever tab is open.
     int marked = 0;
     for (int k = 0; k < kNumLfos; ++k)
-        if (lifeOn && Life::isTarget ((int) lfoRateParam (k)) && (int) processor.apvts.getRawParameterValue (paramId (lfoSyncParam (k)))->load() == 0)
+        if (lifeOn && processor.lifeMoves ((int) lfoRateParam (k)) && (int) processor.apvts.getRawParameterValue (paramId (lfoSyncParam (k)))->load() == 0)
             marked |= 1 << k;
     if (marked != lifeTabs)
     {

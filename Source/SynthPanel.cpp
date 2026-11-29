@@ -1087,7 +1087,7 @@ void SynthPanel::timerCallback()
     const bool calm = processor.calmMode(), running = processor.audioRunning();
     for (auto* knob : knobs)
     {
-        const bool byLife = lifeOn && knob->isEnabled() && Life::isTarget (knob->parameterIndex());
+        const bool byLife = lifeOn && knob->isEnabled() && processor.lifeMoves (knob->parameterIndex());   // the knobs the player lets it move
         knob->setMovedByLife (byLife);
         if (calm || (byLife && ! running)) knob->clearLiveValue();
         else                               knob->setLiveValue (processor.liveValue (knob->parameterIndex()));

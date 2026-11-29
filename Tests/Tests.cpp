@@ -1903,31 +1903,81 @@ static void testLife()
         CHECK (q.get (P::lfo1_rate) > 2.0f && q.get (P::lfo1_rate) < 2.0f * 1.101f);
     }
 
-    // Life reshapes the tables themselves. Off is the table exactly; each level reaches further; the
-    // journey runs at half speed at 1 and full speed at 5, a little faster while it is played, and held it stands still.
+    // Life reshapes the tables themselves. Off is the table exactly; each level reaches further. The
+    // journey's pace is Life Speed's to set and nothing else's: half speed at level 1 and full speed at 5
+    // with the Speed at 1, the same whether notes are played or not, never faster or slower from one block
+    // to the next, in proportion to the Speed from a tenth to eighty times, and held it stands still.
     CHECK (Life::shapeAmount (0) == 0.0f && Life::shapeAmount (5) == 1.0f);
     for (int l = 1; l <= 5; ++l) CHECK (Life::shapeAmount (l) > Life::shapeAmount (l - 1));
-    auto drifted = [&] (int level, bool notes, bool held, float& fastest)
+    auto drifted = [&] (int level, bool notes, bool held, float speed, float& slowest, float& fastest)
     {
         Life l (77); l.prepare (48000.0);
         SynthParams q = base;
-        double total = 0.0; fastest = 0.0f;
+        double total = 0.0; fastest = 0.0f; slowest = 1.0e9f;
         for (int block = 0; block < 5625; ++block)   // one minute
         {
             q = base;
             if (notes && block % 47 == 0) l.noteOn();   // two notes a second
-            l.apply (q, level, 512, held);
+            l.apply (q, level, 512, held, speed);
             total += l.walkSeconds (0);
             fastest = juce::jmax (fastest, l.walkSeconds (0) * 48000.0f / 512.0f);
+            slowest = juce::jmin (slowest, l.walkSeconds (0) * 48000.0f / 512.0f);
         }
         return (float) total;
     };
-    float f1 = 0.0f, f5 = 0.0f, fPlayed = 0.0f, fHeld = 0.0f;
-    const float idle1 = drifted (1, false, false, f1), idle5 = drifted (5, false, false, f5), played5 = drifted (5, true, false, fPlayed), held5 = drifted (5, true, true, fHeld);
-    std::printf ("  the tables' drift in a minute: level 1 idle %.0f s, level 5 idle %.0f s, level 5 played %.0f s (at most %.1f times real speed); frozen %.0f s\n", idle1, idle5, played5, fPlayed, held5);
+    float lo = 0.0f, hi = 0.0f, loPlayed = 0.0f, hiPlayed = 0.0f, lo0 = 0.0f, hi0 = 0.0f;
+    const float idle1 = drifted (1, false, false, 1.0f, lo0, hi0), idle5 = drifted (5, false, false, 1.0f, lo, hi), played5 = drifted (5, true, false, 1.0f, loPlayed, hiPlayed);
+    const float held5 = drifted (5, true, true, 1.0f, lo0, hi0), slow5 = drifted (5, true, false, 0.1f, lo0, hi0), fast5 = drifted (5, true, false, 80.0f, lo0, hi0), past5 = drifted (5, true, false, 500.0f, lo0, hi0);
+    std::printf ("  the tables' drift in a minute at Speed 1: level 1 %.0f s, level 5 %.0f s idle and %.0f s played (between %.3f and %.3f times real speed); at Speed 0.1 %.1f s, at 80 %.0f s; frozen %.0f s\n",
+                 idle1, idle5, played5, loPlayed, hiPlayed, slow5, fast5, held5);
     CHECK (idle1 > 20.0f && idle1 < 40.0f && idle5 > 1.6f * idle1 && idle5 < 80.0f);
-    CHECK (played5 > idle5 * 1.2f && played5 < idle5 * 2.2f && fPlayed < 3.5f);   // playing stirs it up, a little: held or played, a new sound comes in about the same time
+    CHECK (std::abs (played5 - idle5) < 1.0e-3f * idle5 && hiPlayed - loPlayed < 1.0e-4f && hi - lo < 1.0e-4f);   // it does not decide its own pace
+    CHECK (std::abs (slow5 - 0.1f * idle5) < 1.0e-3f * idle5 && std::abs (fast5 - 80.0f * idle5) < 0.1f * idle5 && std::abs (past5 - fast5) < 1.0e-3f * fast5);
     CHECK (held5 == 0.0f);
+    CHECK (! LlmPatchGenerator::grammar (1, true).contains ("\"life_speed\""));   // the designer never sets the pace either
+    {
+        Patch one; Patch two = one; two.set (P::life_speed, 40.0f);
+        CHECK (countAudibleDifferences (one, two) == 0);
+    }
+
+    // Which knobs Life moves is the player's to say. A knob taken from it stays exactly where it is set;
+    // one given to it (any continuous knob but the master volume and Life's own speed) moves, by a little;
+    // taken or given while it plays, it eases over a third of a second and never jumps.
+    {
+        std::array<std::atomic<juce::uint8>, (size_t) kNumParams> may {};
+        for (int i = 0; i < kNumParams; ++i) may[(size_t) i].store (Life::isTarget (i) ? 1 : 0);
+        may[(size_t) P::filter_cutoff].store (0);    // taken from Life
+        may[(size_t) P::oscA_fine].store (1);        // given to it
+        may[(size_t) P::master_gain].store (1);      // not Life's to have, whatever is asked
+        may[(size_t) P::oscA_wave].store (1);        // nor a choice
+        CHECK (Life::canMove ((int) P::oscA_fine) && Life::canMove ((int) P::reverb_mix) && ! Life::canMove ((int) P::master_gain)
+               && ! Life::canMove ((int) P::life_speed) && ! Life::canMove ((int) P::oscA_wave) && ! Life::canMove ((int) P::life));
+        Life l (5); l.prepare (48000.0);
+        SynthParams q = base;
+        float fineLo = 1.0e9f, fineHi = -1.0e9f, resLo = 1.0e9f, resHi = -1.0e9f, biggestStep = 0.0f, lastCutoff = base.get (P::filter_cutoff);
+        bool cutoffStill = true, othersStill = true;
+        for (int block = 0; block < 20000; ++block)
+        {
+            q = base;
+            if (block % 9 == 0) l.noteOn();
+            l.setJourney (true, 5000.0 + 0.1 * block, 200.0);
+            if (block == 12000) may[(size_t) P::filter_cutoff].store (1);   // given back while it plays
+            l.apply (q, 5, 512, false, 1.0f, may.data());
+            if (block < 12000) cutoffStill = cutoffStill && q.get (P::filter_cutoff) == base.get (P::filter_cutoff);
+            else biggestStep = juce::jmax (biggestStep, std::abs (std::log2 (q.get (P::filter_cutoff) / lastCutoff)));
+            lastCutoff = q.get (P::filter_cutoff);
+            othersStill = othersStill && q.get (P::master_gain) == base.get (P::master_gain) && q.get (P::oscA_wave) == base.get (P::oscA_wave) && q.get (P::delay_mix) == base.get (P::delay_mix);
+            fineLo = juce::jmin (fineLo, q.get (P::oscA_fine)); fineHi = juce::jmax (fineHi, q.get (P::oscA_fine));
+            resLo = juce::jmin (resLo, q.get (P::filter_res)); resHi = juce::jmax (resHi, q.get (P::filter_res));
+        }
+        const auto& fine = paramRange ((int) P::oscA_fine);
+        std::printf ("  the player's choice of knobs: the cutoff taken from Life does not move; A Fine given to it goes from %.1f to %.1f (of %.0f to %.0f); the cutoff given back eases in, %.3f of an octave a block at most\n",
+                     fineLo, fineHi, fine.start, fine.end, biggestStep);
+        CHECK (cutoffStill && othersStill);
+        CHECK (fineHi - fineLo > 0.05f * (fine.end - fine.start) && fineHi - fineLo < 0.45f * (fine.end - fine.start));
+        CHECK (resHi - resLo > 0.05f);                 // its usual knobs still move
+        CHECK (lastCutoff != base.get (P::filter_cutoff) && biggestStep < 0.12f);
+    }
 
     // The variants: as loud as the table, band-limited like it, a different shape, and none of it at amount 0.
     juce::SharedResourcePointer<WavetableBank> bank;
@@ -2315,6 +2365,46 @@ static void testLifeShapes()
         CHECK (later - heldKey > 200.0);
         CHECK (fresh.shapesAlive() <= LifeShapes::kRing + 3);
     }
+
+    // Life Speed at its top: a keyframe every two milliseconds, five and more to a block of audio, the maker
+    // run between blocks as it is in the plug-in. The position keeps the pace asked of it; every keyframe a
+    // voice reads on its way through the block is on the ring before the block starts; the ring says how far
+    // it went; and the keyframes in memory stay within the allowance however long it runs.
+    for (int blockSize : { 128, 512, 1024 })
+    {
+        LifeShapes fast;
+        fast.seed (11);
+        LifeRing ring;
+        const float seconds = (float) blockSize / 48000.0f;
+        const float perBlock = (float) (LifeShapes::maxKeysPerSecond (saw.frames) * (double) seconds);
+        double travelled = 0.0, asked = 0.0;
+        int most = 0, counted = 0;
+        bool onRing = true, forwards = true;
+        double last = -1.0;
+        for (int block = 0; block < (int) (20.0f / seconds); ++block)   // twenty seconds
+        {
+            fast.heartbeat (now());
+            for (int i = 0; i < 4 * LifeShapes::kRing && fast.serve(); ++i) {}
+            float moved = 0.0f;
+            const float pos = fast.tick (0, &saw, perBlock, seconds, nullptr, ring, true, &moved);
+            if (ring.gain >= 1.0f)
+            {
+                const double end = keyAt (fast, pos), start = end - (double) moved;
+                for (auto k = (uint32_t) std::floor (start); k <= (uint32_t) std::floor (end + (double) LifeShapes::kSpread) + 1u; ++k)
+                    onRing = onRing && fast.ideaShown (0, (int) (k % (uint32_t) LifeShapes::kRing)) == k && ring.slot[k % (uint32_t) LifeShapes::kRing] != saw.data;
+                forwards = forwards && end >= last - 1.0e-4 && moved >= 0.0f;
+                last = end;
+                travelled += moved; asked += perBlock; ++counted;
+            }
+            most = std::max (most, fast.shapesAlive());
+        }
+        std::printf ("  Life Speed at its top, blocks of %d: %.0f keyframes a second asked for, %.0f travelled (%.1f to a block), at most %d keyframes in memory (%d allowed on the ring)\n",
+                     blockSize, LifeShapes::maxKeysPerSecond (saw.frames), travelled / ((double) counted * (double) seconds), travelled / (double) juce::jmax (1, counted), most, LifeShapes::slotsFor (saw.frames));
+        CHECK (onRing && forwards && counted > 100);
+        CHECK (travelled > 0.97 * asked);
+        CHECK (most <= LifeShapes::slotsFor (saw.frames) + 12 + 2);   // the ring, the spares kept to be written over, one being made
+    }
+    CHECK (LifeShapes::maxKeysPerSecond (8) == 500.0 && LifeShapes::maxKeysPerSecond (16) == 250.0 && LifeShapes::slotsFor (8) >= 20 && LifeShapes::slotsFor (64) == 6);
 
     // The maker on its own thread, the way the plug-in runs it, at real speed: the hardest playing for two
     // seconds, and the drift is never kept waiting for long.

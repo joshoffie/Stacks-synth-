@@ -678,7 +678,8 @@ void SynthVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSample
         {
             const float lifeWanted = ctx.lifeShapeAmt * (ctx.lifeRing[o].table != nullptr ? ctx.lifeRing[o].gain : 1.0f);
             lifeAmt[o] = lifeAmtSnap ? lifeWanted : lifeAmt[o] + (lifeWanted - lifeAmt[o]) * lifeEase;
-            lifePos[o] = ctx.lifeShapePos[o] + lifeSpread;
+            lifePos[o] = ctx.lifeShapePos[o] + ctx.lifeShapeStep[o] * (float) pos + lifeSpread;   // the ring moves on through the block
+            lifeBlendStep[o] = ctx.lifeShapeStep[o];
             const float onRing = lifePos[o] - (float) LifeRing::kSlots * std::floor (lifePos[o] / (float) LifeRing::kSlots);
             lifeSlot0[o] = juce::jmin (LifeRing::kSlots - 1, (int) onRing);
             lifeSlot1[o] = (lifeSlot0[o] + 1) % LifeRing::kSlots;
@@ -820,6 +821,19 @@ void SynthVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSample
             oR[i] = r1 * unisonComp + mono;
             o2L[i] = l2 * unisonComp;
             o2R[i] = r2 * unisonComp;
+
+            // Life's tables move on with every sample: the blend between two keyframes, and on to the next pair.
+            for (int o = 0; o < kNumOscs; ++o)
+                if (lifeBlendStep[o] > 0.0f)
+                {
+                    lifeBlend[o] += lifeBlendStep[o] * rateScale;
+                    if (lifeBlend[o] >= 1.0f)
+                    {
+                        lifeBlend[o] -= 1.0f;
+                        lifeSlot0[o] = lifeSlot1[o];
+                        lifeSlot1[o] = (lifeSlot1[o] + 1) % LifeRing::kSlots;
+                    }
+                }
         }
         if (oversample)
             oscOversampling->processSamplesDown (buses);

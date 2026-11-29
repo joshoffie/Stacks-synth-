@@ -93,7 +93,7 @@ bool LifeShapes::serve()
                     for (size_t i = 0; i < s.alive.size(); ++i)
                         if (s.alive[i].get() == gone)
                         {
-                            if (s.alive[i].use_count() == 1 && s.spare.size() < 2)
+                            if (s.alive[i].use_count() == 1 && s.spare.size() < s.spareCap)
                                 s.spare.push_back (std::move (s.alive[i]));
                             s.alive.erase (s.alive.begin() + (std::ptrdiff_t) i);
                             break;
@@ -112,11 +112,32 @@ bool LifeShapes::serve()
             s.spare.clear();   // nothing to drift: the memory goes back
             s.source = {};
         }
-        if (! live || table == nullptr || s.ready.load (std::memory_order_acquire) != nullptr)
-            continue;   // nobody is playing, or the last one has not been taken yet
+        if (! live || table == nullptr)
+            continue;   // nobody is playing
         const juce::uint64 want = s.want.load (std::memory_order_acquire);
-        const auto key = (uint32_t) (want & 0xffffffffu), home = (uint32_t) (want >> 32);
-        if (key == kNone)
+        const auto first = (uint32_t) (want & 0xffffffffu), home = (uint32_t) (want >> 32);
+        if (first == kNone)
+            continue;
+        const uint32_t last = juce::jmin (first + (uint32_t) kRing - 1u, juce::jmax (first, s.wantTo.load (std::memory_order_acquire)));
+        s.spareCap = (size_t) juce::jlimit (2, 12, (int) (last - first + 1u) / 2);
+
+        // The first keyframe from there on that does not exist yet: not on the ring, and not made and on its way.
+        uint32_t key = kNone;
+        {
+            const juce::ScopedLock sl (lock);
+            for (uint32_t k = first; k <= last && key == kNone; ++k)
+            {
+                bool exists = false;
+                for (const auto& a : s.alive)
+                    if (a->idea == k && a->home == home && a->table == table && a->serial == table->serial) { exists = true; break; }
+                if (! exists) key = k;
+            }
+        }
+        // A keyframe the ring keeps asking for though one exists was lost on the way: after a third of a second, another.
+        const auto nowMs = juce::Time::getMillisecondCounter();
+        if (first != s.stuckKey) { s.stuckKey = first; s.stuckSince = nowMs; }
+        else if (key != first && nowMs - s.stuckSince > 330) { key = first; s.stuckSince = nowMs; }
+        if (key == kNone || s.arrivals.getFreeSpace() < 1)
             continue;
 
         std::shared_ptr<Shape> shape;
@@ -144,7 +165,13 @@ bool LifeShapes::serve()
             const juce::ScopedLock sl (lock);
             s.alive.push_back (shape);
         }
-        s.ready.store (shape.get(), std::memory_order_release);
+        {
+            int start1, size1, start2, size2;
+            s.arrivals.prepareToWrite (1, start1, size1, start2, size2);
+            if (size1 > 0)      s.arrived[start1] = shape.get();
+            else if (size2 > 0) s.arrived[start2] = shape.get();
+            s.arrivals.finishedWrite (size1 + size2);
+        }
         made = true;
     }
     return made;
@@ -157,7 +184,7 @@ void LifeShapes::giveBack (Osc& s, const Shape* shape) noexcept
         return;
     int start1, size1, start2, size2;
     s.returns.prepareToWrite (1, start1, size1, start2, size2);
-    jassert (size1 + size2 == 1);   // at most a ring, one waiting and one being made exist at a time
+    jassert (size1 + size2 == 1);   // at most a ring and as many on their way exist at a time
     if (size1 > 0)      s.returned[start1] = shape;
     else if (size2 > 0) s.returned[start2] = shape;
     s.returns.finishedWrite (size1 + size2);
@@ -177,8 +204,9 @@ bool LifeShapes::covered (const Osc& s, double at) const noexcept
     return true;
 }
 
-float LifeShapes::tick (int osc, const TableRef* table, float advance, float seconds, const Hold* hold, LifeRing& out, bool sounding) noexcept
+float LifeShapes::tick (int osc, const TableRef* table, float advance, float seconds, const Hold* hold, LifeRing& out, bool sounding, float* moved) noexcept
 {
+    if (moved != nullptr) *moved = 0.0f;
     auto& s = oscs[juce::jlimit (0, kNumOscs - 1, osc)];
     if (table != nullptr && (table->data == nullptr || table->frames <= 0))
         table = nullptr;
@@ -226,30 +254,44 @@ float LifeShapes::tick (int osc, const TableRef* table, float advance, float sec
         }
     }
 
-    // The maker's latest goes into its slot: the one four behind it, which nothing reads any more.
-    const Shape* arrived = s.ready.load (std::memory_order_acquire);
-    if (arrived != nullptr)
+    // The maker's latest go into their slots: each takes the place of the keyframe a ring's length behind
+    // it, which nothing reads any more.
     {
-        bool kept = false;
-        if (table != nullptr && s.placed && ! moving && arrived->table == s.table && arrived->serial == s.serial && arrived->home == s.homeNow)
+        int start1, size1, start2, size2;
+        s.arrivals.prepareToRead (s.arrivals.getNumReady(), start1, size1, start2, size2);
+        auto take = [&] (const Shape* arrived)
         {
-            const uint32_t k = arrived->idea;
-            if (k - (uint32_t) std::floor (s.pos) < (uint32_t) kRing && ! has (s, k))
+            bool kept = false;
+            if (table != nullptr && s.placed && ! moving && arrived->table == s.table && arrived->serial == s.serial && arrived->home == s.homeNow)
             {
-                const int slot = (int) (k % (uint32_t) kRing);
-                empty (s, slot);
-                s.held[slot] = arrived;
-                s.key[slot] = k;
-                kept = true;
+                const uint32_t k = arrived->idea;
+                if (k - (uint32_t) std::floor (s.pos) < (uint32_t) kRing && ! has (s, k))
+                {
+                    const int slot = (int) (k % (uint32_t) kRing);
+                    empty (s, slot);
+                    s.held[slot] = arrived;
+                    s.key[slot] = k;
+                    kept = true;
+                }
             }
-        }
-        if (! kept)
-            giveBack (s, arrived);
+            if (! kept)
+                giveBack (s, arrived);
+        };
+        for (int i = 0; i < size1; ++i) take (s.arrived[start1 + i]);
+        for (int i = 0; i < size2; ++i) take (s.arrived[start2 + i]);
+        s.arrivals.finishedRead (size1 + size2);
+    }
+
+    // Keyframes the position has passed are never read again: their memory goes back to the maker.
+    if (table != nullptr && s.placed && ! moving)
+    {
+        const auto passed = (uint32_t) std::floor (s.pos);
+        for (int i = 0; i < kRing; ++i)
+            if (s.held[i] != nullptr && passed - s.key[i] - 1u < 0x40000000u) empty (s, i);   // key < passed
     }
 
     if (table == nullptr)
     {
-        if (arrived != nullptr) s.ready.store (nullptr, std::memory_order_release);
         for (auto& k : s.shownIdea) k.store (kNone, std::memory_order_relaxed);
         s.shownGain.store (0.0f, std::memory_order_relaxed);
         out = {};
@@ -264,7 +306,9 @@ float LifeShapes::tick (int osc, const TableRef* table, float advance, float sec
         uint32_t have = 0;
         while (have < (uint32_t) kRing && has (s, first + have)) ++have;
         const double limit = (double) (first + have - 1u) - (double) kSpread - 1.0e-3;   // a voice half a step ahead still reads keyframes that are here
+        const double before = s.pos;
         s.pos = juce::jmax (s.pos, juce::jmin (s.pos + (double) advance, limit));
+        if (moved != nullptr) *moved = (float) (s.pos - before);
     }
 
     // In while its keyframes are here; out (quickly) before it is moved somewhere else.
@@ -272,17 +316,22 @@ float LifeShapes::tick (int osc, const TableRef* table, float advance, float sec
     else        s.gain = juce::jmax (0.0f, s.gain - seconds / kFall);
     s.quiet = s.gain > 0.0f ? 0.0f : s.quiet + seconds;
 
-    // What the maker should make next: the first keyframe from here on that the ring is missing.
-    uint32_t need = kNone;
+    // What the maker should make: the first keyframe from here on that the ring is missing, and how far
+    // ahead to go on from it. Three ahead for a journey at its usual pace; for a fast one, what two blocks
+    // of it go through (the maker only works between blocks), and at least a thirtieth of a second's worth
+    // (its thread is a patient one, and may be kept waiting that long).
+    uint32_t need = kNone, upTo = 0;
     if (s.placed && ! moving)
     {
         const auto first = (uint32_t) std::floor (s.pos);
-        for (uint32_t i = 0; i < (uint32_t) kRing && need == kNone; ++i)
+        const float going = juce::jmax (0.0f, advance);
+        const int ahead = juce::jlimit (3, slotsFor (table->frames) - 1, (int) std::ceil (juce::jmax (2.0f * going, seconds > 0.0f ? going / seconds / 30.0f : 0.0f)) + 3);
+        upTo = first + (uint32_t) ahead;
+        for (uint32_t i = 0; i <= (uint32_t) ahead && need == kNone; ++i)
             if (! has (s, first + i)) need = first + i;
     }
+    s.wantTo.store (upTo, std::memory_order_release);
     s.want.store (((juce::uint64) s.homeNow << 32) | need, std::memory_order_release);
-    if (arrived != nullptr)
-        s.ready.store (nullptr, std::memory_order_release);   // after `want`, so the maker never makes the one that just arrived again
 
     out.table = table;
     out.gain = s.gain;
