@@ -277,14 +277,158 @@ namespace
 
     enum WalkStream : uint32_t { wsGainSlow = 1u << 12, wsGainFast = 2u << 12, wsPhase = 3u << 12, wsFresh = 4u << 12, wsGlobal = 5u << 12 };
 
-    // A keyframe of the walk for one table: [frame][level][kStride] into dst.
-    void buildWalk (const float* base, int frames, uint32_t key, float* dst, Tables::WalkSource* kept)
+    //==========================================================================
+    // The journey. A table does not only stir where it is: it travels. Its
+    // drift passes through a succession of destinations, each a whole timbre
+    // invented from a number (a bright saw-like series, a hollow one, a vowel,
+    // an organ registration, a bell, a cluster, a comb...), with a Morph axis of
+    // its own. It leaves the table's own wave behind as it goes: close to it at
+    // first, nothing of it left after a minute and a half of drift.
+    constexpr double kSegment = Tables::kJourneySegment, kAwayAfter = Tables::kJourneyAway;
+
+    void destinationAmplitudes (uint32_t number, float morph, float* amp)   // amp[0 .. kSize / 2): harmonic amplitudes
+    {
+        constexpr int half = Tables::kSize / 2;
+        auto u = [number] (uint32_t n) { return 0.5f * (1.0f + walkHash (0x7f4a7c15u ^ (number * 2654435761u), n)); };   // 0..1, fixed for this destination
+        std::fill (amp, amp + half, 0.0f);
+        const int family = (int) ((number * 5u + (uint32_t) (u (0) * 3.0f)) % 8u);   // never the same kind twice running
+        switch (family)
+        {
+            case 0:   // bright: a full series, sometimes with the even harmonics held back
+            {
+                const float p = 0.75f + 0.6f * u (1) - 0.25f * morph, evens = u (2) < 0.6f ? 1.0f : 0.1f + 0.6f * u (3);
+                for (int k = 1; k < half; ++k) amp[k] = std::pow ((float) k, -p) * (k % 2 == 0 ? evens : 1.0f);
+                break;
+            }
+            case 1:   // round: a soft series with two low harmonics standing out
+            {
+                const float p = 1.9f + 1.0f * u (1) - 0.5f * morph;
+                for (int k = 1; k < half; ++k) amp[k] = std::pow ((float) k, -p);
+                for (uint32_t i = 0; i < 2; ++i)
+                {
+                    const int h = juce::jlimit (2, 9, 2 + (int) (u (4 + i) * 5.0f) + (int) std::lround (morph * 2.0f));
+                    amp[h] *= 3.0f + 5.0f * u (6 + i);
+                }
+                break;
+            }
+            case 2:   // hollow: a pulse, square at one end of Morph and narrow at the other
+            {
+                const float width = 0.5f - (0.1f + 0.3f * u (1)) * morph, p = 0.85f + 0.5f * u (2);
+                for (int k = 1; k < half; ++k) amp[k] = std::abs (std::sin (juce::MathConstants<float>::pi * (float) k * width)) * std::pow ((float) k, -p);
+                break;
+            }
+            case 3:   // a vowel: two or three formants over a soft series, sliding up with Morph
+            {
+                const float p = 1.0f + 0.6f * u (1);
+                const int count = 2 + (int) (u (2) * 2.0f);
+                float centre[3], width[3], gain[3];
+                for (uint32_t i = 0; i < 3; ++i)
+                {
+                    centre[i] = std::log2 (i == 0 ? 2.0f + 4.0f * u (3) : i == 1 ? 4.0f + 10.0f * u (4) : 8.0f + 16.0f * u (5)) + morph * (0.3f + 0.7f * u (6 + i));   // the first always low, where any filter lets it through
+                    width[i] = 0.3f + 0.3f * u (9 + i);
+                    gain[i] = 3.0f + 6.0f * u (12 + i);
+                }
+                for (int k = 1; k < half; ++k)
+                {
+                    float shape = 0.25f;
+                    const float octave = std::log2 ((float) k);
+                    for (int i = 0; i < count; ++i) { const float x = (octave - centre[i]) / width[i]; shape += gain[i] * std::exp (-0.5f * x * x); }
+                    amp[k] = std::pow ((float) k, -p) * shape;
+                }
+                break;
+            }
+            case 4:   // an organ: a handful of drawbars, another registration at the far end of Morph
+            {
+                static const int bars[10] = { 1, 2, 3, 4, 5, 6, 8, 10, 12, 16 };
+                for (uint32_t i = 0; i < 10; ++i)
+                {
+                    const float near = i == 0 ? 1.0f : u (1 + i) > 0.45f ? 0.3f + 0.7f * u (11 + i) : 0.0f;
+                    const float far  = i == 0 ? 0.7f : u (21 + i) > 0.45f ? 0.3f + 0.7f * u (31 + i) : 0.0f;
+                    amp[bars[i]] = near + (far - near) * morph;
+                }
+                break;
+            }
+            case 5:   // a bell: the fundamental and a scatter of upper partials over a faint bed
+            {
+                for (int k = 1; k < half; ++k) amp[k] = 0.3f * std::pow ((float) k, -2.2f);
+                amp[1] = 1.0f;
+                const int count = 5 + (int) (u (1) * 4.0f);
+                for (uint32_t i = 0; i < (uint32_t) count; ++i)
+                    amp[2 + (int) (u (2 + i) * u (2 + i) * 22.0f)] += (0.25f + 0.55f * u (12 + i)) * (0.6f + 0.8f * morph);   // more of them low than high
+                break;
+            }
+            case 6:   // a cluster: a band of harmonics somewhere up the series, climbing with Morph, over the fundamental
+            {
+                const float centre = std::log2 ((2.5f + 7.0f * u (1)) * (1.0f + 1.2f * morph)), width = 0.45f + 0.5f * u (2);
+                for (int k = 1; k < half; ++k)
+                {
+                    const float x = (std::log2 ((float) k) - centre) / width;
+                    amp[k] = std::exp (-0.5f * x * x) + 0.3f / (float) k;
+                }
+                amp[1] += 0.5f;
+                break;
+            }
+            default:  // a comb: every few harmonics strong, the spacing shifting with Morph
+            {
+                const float period = 2.2f + 3.8f * u (1) + 2.0f * morph, p = 0.9f + 0.4f * u (2), turn = juce::MathConstants<float>::pi * u (3);
+                for (int k = 1; k < half; ++k)
+                {
+                    const float c = std::cos (juce::MathConstants<float>::pi * (float) k / period + turn);
+                    amp[k] = std::pow ((float) k, -p) * (0.15f + 0.85f * c * c);
+                }
+                break;
+            }
+        }
+        // the note stays: the fundamental is never far under the strongest harmonic
+        float top = 0.0f;
+        for (int k = 1; k < half; ++k) top = std::max (top, amp[k]);
+        amp[1] = std::max (amp[1], 0.3f * top);
+    }
+
+    // The same as harmonics with phases: out[0 .. kSize) holds (re, im) per harmonic. The phases are chosen
+    // so the wave's energy is spread evenly over its cycle (each harmonic delayed by the share of the
+    // power below it, Schroeder's rule): the wave has no tall peaks, so anything that saturates treats it
+    // like the table it replaces, and it is no hotter at the output.
+    void destination (uint32_t number, float morph, float* out)
+    {
+        constexpr int half = Tables::kSize / 2;
+        static thread_local std::vector<float> amp, middle;
+        amp.assign ((size_t) half, 0.0f); middle.assign ((size_t) half, 0.0f);
+        destinationAmplitudes (number, morph, amp.data());
+        destinationAmplitudes (number, 0.5f, middle.data());   // the phases come from the middle of its Morph axis and are the same all along it, so a Morph position between two frames is never two waves cancelling
+        double total = 0.0;
+        for (int k = 1; k < half; ++k) total += (double) middle[(size_t) k] * middle[(size_t) k];
+        double below = 0.0, belowWeighted = 0.0;   // the share of the power under this harmonic, and that share weighted by harmonic number
+        out[0] = out[1] = 0.0f;
+        for (int k = 1; k < half; ++k)
+        {
+            const double phase = -juce::MathConstants<double>::twoPi * ((double) k * below - belowWeighted);
+            out[(size_t) k * 2]     = amp[(size_t) k] * (float) std::cos (phase);
+            out[(size_t) k * 2 + 1] = amp[(size_t) k] * (float) std::sin (phase);
+            const double share = total > 0.0 ? (double) middle[(size_t) k] * middle[(size_t) k] / total : 0.0;
+            below += share; belowWeighted += share * (double) k;
+        }
+    }
+
+    // A keyframe of the walk for one table: [frame][level][kStride] into dst. `home` is the keyframe its
+    // journey set out from.
+    void buildWalk (const float* base, int frames, uint32_t key, uint32_t home, float* dst, Tables::WalkSource* kept, float* levelOut)
     {
         using T = Tables;
         constexpr int half = T::kSize / 2;
         static thread_local std::unique_ptr<juce::dsp::FFT> fft;
         if (fft == nullptr)
             fft = std::make_unique<juce::dsp::FFT> (11);
+
+        // How loud a set of harmonics is where it counts: the low ones in full, the high ones less
+        // (they are what a filter takes and what the ear weighs least), so the level a sound is
+        // heard at stays put while its harmonics trade places.
+        static thread_local std::vector<float> weight;
+        if (weight.size() != (size_t) half)
+        {
+            weight.assign ((size_t) half, 0.0f);
+            for (int k = 1; k < half; ++k) weight[(size_t) k] = 1.0f / (1.0f + ((float) k / 5.0f) * ((float) k / 5.0f));
+        }
 
         // The table's own harmonics, per frame: bins 0 .. half as (re, im). Kept by whoever makes many keyframes of one table.
         T::WalkSource local;
@@ -294,6 +438,7 @@ namespace
         {
             source.base = base;
             source.frames = frames;
+            source.segment = 0xffffffffu;
             source.spectra.assign ((size_t) frames * perFrame, 0.0f);
             std::vector<float> spectrum ((size_t) T::kSize * 2);
             for (int f = 0; f < frames; ++f)
@@ -306,27 +451,49 @@ namespace
             }
         }
 
-        // Where every harmonic is at this moment: a gain and a turn each (the same for every frame).
+        // The two destinations this moment lies between, per frame (each frame is a Morph position), as loud as they come.
         const double w = (double) key * T::walkStep (frames);
-        static thread_local std::vector<float> mulRe, mulIm, fresh;
+        const auto segment = (uint32_t) (w / kSegment);
+        const float along = (float) (w / kSegment - (double) segment);
+        const size_t perDestination = (size_t) half * 2;   // (re, im) per harmonic
+        if (source.segment != segment || source.from.size() != (size_t) frames * perDestination)
+        {
+            if (source.segment + 1u == segment && source.to.size() == (size_t) frames * perDestination)
+                source.from.swap (source.to);   // the one it was heading for is where it sets out from
+            else
+            {
+                source.from.assign ((size_t) frames * perDestination, 0.0f);
+                for (int f = 0; f < frames; ++f)
+                    destination (segment, frames > 1 ? (float) f / (float) (frames - 1) : 0.5f, source.from.data() + (size_t) f * perDestination);
+            }
+            source.to.assign ((size_t) frames * perDestination, 0.0f);
+            for (int f = 0; f < frames; ++f)
+                destination (segment + 1u, frames > 1 ? (float) f / (float) (frames - 1) : 0.5f, source.to.data() + (size_t) f * perDestination);
+            source.segment = segment;
+        }
+        // How much of the table's own wave is left: all of it where the journey sets out, none after kAwayAfter.
+        const float away = T::journeyAway (key > home ? (double) (key - home) * T::walkStep (frames) : 0.0), left = 1.0f - away;
+
+        // On top of that every harmonic still stirs a little where it is: a gain and a turn each (the same for every frame).
+        static thread_local std::vector<float> mulRe, mulIm, fresh, cross;
         constexpr int kFresh = 32;   // the harmonics that can appear where the table has none
-        mulRe.assign ((size_t) half, 0.0f); mulIm.assign ((size_t) half, 0.0f); fresh.assign ((size_t) kFresh + 1, 0.0f);
-        const float tilt = 0.12f * walkNoise (wsGlobal + 1u, w, 16.0);                         // nepers per octave: a little, a tilt reads as a filter
-        const float even = 0.8f * walkNoise (wsGlobal + 2u, w, 10.0);                          // the even harmonics against the odd
+        mulRe.assign ((size_t) half, 0.0f); mulIm.assign ((size_t) half, 0.0f); fresh.assign ((size_t) kFresh + 1, 0.0f); cross.assign ((size_t) half, 0.0f);
+        const float tilt = 0.06f * walkNoise (wsGlobal + 1u, w, 16.0);                         // nepers per octave: a little, a tilt reads as a filter
+        const float even = 0.3f * walkNoise (wsGlobal + 2u, w, 10.0);                          // the even harmonics against the odd
         struct Formant { float at, width, height; } formants[2];
         for (uint32_t j = 0; j < 2; ++j)
         {
             const float c = juce::jlimit (0.0f, 1.0f, 0.5f + 0.5f * walkNoise (wsGlobal + 10u + j, w, j == 0 ? 13.0 : 17.0));
-            formants[j].at = 0.7f + 4.6f * c * c;                                              // octaves above the fundamental: more of its time low down, where it is heard through a closed filter
+            formants[j].at = 0.7f + 4.6f * c * c;                                              // octaves above the fundamental
             formants[j].width = 0.45f + 0.3f * juce::jlimit (0.0f, 1.0f, 0.5f + 0.5f * walkNoise (wsGlobal + 20u + j, w, j == 0 ? 20.0 : 23.0));
-            formants[j].height = (j == 0 ? 1.3f : 1.1f) * walkNoise (wsGlobal + 30u + j, w, j == 0 ? 8.0 : 11.0);   // through nothing: it comes and goes, a peak or a dip
+            formants[j].height = (j == 0 ? 0.5f : 0.4f) * walkNoise (wsGlobal + 30u + j, w, j == 0 ? 8.0 : 11.0);   // through nothing: it comes and goes, a peak or a dip
         }
         for (int k = 1; k < half; ++k)
         {
             const auto ku = (uint32_t) k;
             const float octave = std::log2 ((float) k);
-            float nepers = 0.85f * walkNoise (wsGainSlow + ku, w, 7.0 + 6.0 * (double) walk01 (wsGainSlow + ku))    // a slow rise and fall of its own
-                         + 0.35f * walkNoise (wsGainFast + ku, w, 1.6 + 1.6 * (double) walk01 (wsGainFast + ku))    // and a quicker flutter on top
+            float nepers = 0.35f * walkNoise (wsGainSlow + ku, w, 7.0 + 6.0 * (double) walk01 (wsGainSlow + ku))    // a slow rise and fall of its own
+                         + 0.15f * walkNoise (wsGainFast + ku, w, 1.6 + 1.6 * (double) walk01 (wsGainFast + ku))    // and a quicker flutter on top
                          + tilt * octave
                          + (k % 2 == 0 ? even : 0.0f);
             for (const auto& fm : formants)
@@ -334,82 +501,115 @@ namespace
                 const float x = (octave - fm.at) / fm.width;
                 nepers += fm.height * std::exp (-0.5f * x * x);
             }
-            nepers = 1.6f * std::tanh (nepers / 1.6f);     // never past 14 dB either way
+            nepers = std::tanh (nepers);                   // a stir, never past 9 dB either way: the travelling is the journey's
             if (k == 1) nepers *= 0.25f;                   // the fundamental holds the note: it barely moves
             const float gain = std::exp (nepers);
-            const float theta = (k == 1 ? 0.15f : 1.0f) * walkNoise (wsPhase + ku, w, 5.0 + 6.0 * (double) walk01 (wsPhase + ku));
+            const float theta = (k == 1 ? 0.1f : 0.25f) * walkNoise (wsPhase + ku, w, 5.0 + 6.0 * (double) walk01 (wsPhase + ku));   // a small turn: a large one would give the wave peaks
             mulRe[(size_t) k] = std::cos (theta) * gain;
             mulIm[(size_t) k] = std::sin (theta) * gain;
-            // New harmonics that come and go, each when it likes: a table with little above its fundamental (a sine,
-            // a soft saw) has nothing there to reshape, so its drift is these. Up to about -12 dB for the second,
-            // falling away above; on a table that is rich already they are one more small push.
+            // New harmonics that come and go near home, so a table with nothing above its fundamental is alive before it has gone anywhere.
             if (k >= 2 && k <= kFresh)
-                fresh[(size_t) k] = 0.6f * std::pow ((float) k, -1.2f) * juce::jmax (0.0f, 0.25f + 0.75f * walkNoise (wsFresh + ku, w, 5.0 + 4.0 * (double) walk01 (wsFresh + ku)));
-        }
-
-        // How loud a set of harmonics is where it counts: the low ones in full, the high ones less
-        // (they are what a filter takes and what the ear weighs least), so the level a sound is
-        // heard at stays put while its harmonics trade places.
-        static thread_local std::vector<float> weight;
-        if (weight.size() != (size_t) half)
-        {
-            weight.assign ((size_t) half, 0.0f);
-            for (int k = 1; k < half; ++k) weight[(size_t) k] = 1.0f / (1.0f + ((float) k / 6.0f) * ((float) k / 6.0f));
+                fresh[(size_t) k] = left * 0.25f * std::pow ((float) k, -1.2f) * juce::jmax (0.0f, 0.25f + 0.75f * walkNoise (wsFresh + ku, w, 5.0 + 4.0 * (double) walk01 (wsFresh + ku)));
+            // From one destination to the next, each harmonic crosses when it likes in the first 60% of the
+            // way (so it is never one fade), and the last 40% is the new sound, arrived.
+            const float start = 0.3f * 0.5f * (1.0f + walkHash (0x2545f491u + segment * 40503u, ku));
+            const float x = juce::jlimit (0.0f, 1.0f, (along - start) / 0.3f);
+            cross[(size_t) k] = x * x * (3.0f - 2.0f * x);
         }
 
         std::vector<float> shaped (perFrame), work ((size_t) T::kSize * 2);
         for (int f = 0; f < frames; ++f)
         {
             const float* src = source.spectra.data() + (size_t) f * perFrame;
-            const float fundamental = std::hypot (src[2], src[3]);
-            double heardBefore = 0.0, allBefore = 0.0, heardAfter = 0.0, allAfter = 0.0;
-            double size = 0.0;
-            for (int k = 1; k < half; ++k) size += (double) src[(size_t) k * 2] * src[(size_t) k * 2] + (double) src[(size_t) k * 2 + 1] * src[(size_t) k * 2 + 1];
-            const float whole = (float) std::sqrt (size);   // how big the frame is: what a new harmonic is measured against
+            const float* from = source.from.data() + (size_t) f * perDestination;
+            const float* to = source.to.data() + (size_t) f * perDestination;
+            double heardBefore = 0.0, allBefore = 0.0, lowBefore = 0.0, heardFrom = 0.0, heardTo = 0.0;
+            for (int k = 1; k < half; ++k)
+            {
+                const double e = (double) src[(size_t) k * 2] * src[(size_t) k * 2] + (double) src[(size_t) k * 2 + 1] * src[(size_t) k * 2 + 1];
+                heardBefore += e * weight[(size_t) k]; allBefore += e;
+                if (k <= 3) lowBefore += e * weight[(size_t) k];
+                heardFrom += ((double) from[(size_t) k * 2] * from[(size_t) k * 2] + (double) from[(size_t) k * 2 + 1] * from[(size_t) k * 2 + 1]) * weight[(size_t) k];
+                heardTo += ((double) to[(size_t) k * 2] * to[(size_t) k * 2] + (double) to[(size_t) k * 2 + 1] * to[(size_t) k * 2 + 1]) * weight[(size_t) k];
+            }
+            const float whole = (float) std::sqrt (allBefore);   // how big the frame is: what a new harmonic is measured against
+            const float scaleFrom = heardFrom > 1.0e-18 ? (float) std::sqrt (heardBefore / heardFrom) : 0.0f;   // each destination as loud as the frame, where it is heard
+            const float scaleTo   = heardTo   > 1.0e-18 ? (float) std::sqrt (heardBefore / heardTo)   : 0.0f;
+
             shaped[0] = shaped[1] = 0.0f;
             shaped[(size_t) half * 2] = shaped[(size_t) half * 2 + 1] = 0.0f;
             for (int k = 1; k < half; ++k)
             {
-                const float re = src[(size_t) k * 2];
-                float im = src[(size_t) k * 2 + 1];
-                const double before = (double) re * re + (double) im * im;
-                heardBefore += before * weight[(size_t) k]; allBefore += before;
-                if (k >= 2 && k <= kFresh) im += whole * fresh[(size_t) k];
-                shaped[(size_t) k * 2]     = re * mulRe[(size_t) k] - im * mulIm[(size_t) k];
-                shaped[(size_t) k * 2 + 1] = re * mulIm[(size_t) k] + im * mulRe[(size_t) k];
+                const float re = src[(size_t) k * 2], im = src[(size_t) k * 2 + 1];
+                // where this harmonic is between the two destinations (each as it stands there: its size and its turn)
+                const float fr = from[(size_t) k * 2] * scaleFrom, fi = from[(size_t) k * 2 + 1] * scaleFrom;
+                const float thereR = fr + cross[(size_t) k] * (to[(size_t) k * 2] * scaleTo - fr), thereI = fi + cross[(size_t) k] * (to[(size_t) k * 2 + 1] * scaleTo - fi);
+                // and how much of the table's own is still in it
+                float xr = left * re + away * thereR, xi = left * im + away * thereI;
+                if (k >= 2 && k <= kFresh) xi += whole * fresh[(size_t) k];
+                shaped[(size_t) k * 2]     = xr * mulRe[(size_t) k] - xi * mulIm[(size_t) k];
+                shaped[(size_t) k * 2 + 1] = xr * mulIm[(size_t) k] + xi * mulRe[(size_t) k];
             }
-            // The body stays: the fundamental's share of the sound ends within kBodyDb of where the table has it.
+            // The body stays. However bright a destination is, its three lowest harmonics keep at least
+            // half the share of the wave's energy that the table gives them, and its fundamental at least
+            // a quarter of its share (a saw keeps 83% of its energy in those three, 61% in the fundamental;
+            // an invented series left alone can put nearly all of it far above them). So a sound heard
+            // through a closed filter is still there, a bass still has its bottom, and the note is the note.
             {
-                constexpr double kBodyDb = 4.0;
-                const double oneBefore = (double) fundamental * fundamental, restBefore = allBefore - oneBefore;
-                const double oneAfter = (double) shaped[2] * shaped[2] + (double) shaped[3] * shaped[3];
-                double restAfter = 0.0;
-                for (int k = 2; k < half; ++k) restAfter += (double) shaped[(size_t) k * 2] * shaped[(size_t) k * 2] + (double) shaped[(size_t) k * 2 + 1] * shaped[(size_t) k * 2 + 1];
-                const double shareBefore = oneBefore / (oneBefore + restBefore + 1.0e-30), shareAfter = oneAfter / (oneAfter + restAfter + 1.0e-30);
-                if (shareBefore > 1.0e-4 && oneAfter > 0.0 && restAfter > 0.0)
+                auto energy = [&] (int k) { return (double) shaped[(size_t) k * 2] * shaped[(size_t) k * 2] + (double) shaped[(size_t) k * 2 + 1] * shaped[(size_t) k * 2 + 1]; };
+                double ownOne = 0.0, ownLow = 0.0;
+                for (int k = 1; k <= 3; ++k)
                 {
-                    const double lowest = shareBefore * std::pow (10.0, -kBodyDb / 10.0), highest = std::min (0.9999, shareBefore * std::pow (10.0, kBodyDb / 10.0));
-                    const double wanted = juce::jlimit (lowest, std::max (lowest, highest), shareAfter);
-                    if (wanted != shareAfter)
-                    {
-                        const float g = (float) std::sqrt (oneAfter * (1.0 - wanted) / (wanted * restAfter));
-                        for (int k = 2; k < half; ++k) { shaped[(size_t) k * 2] *= g; shaped[(size_t) k * 2 + 1] *= g; }
-                    }
+                    const double e = (double) src[(size_t) k * 2] * src[(size_t) k * 2] + (double) src[(size_t) k * 2 + 1] * src[(size_t) k * 2 + 1];
+                    ownLow += e; if (k == 1) ownOne = e;
                 }
+                const double wantedLow = allBefore > 1.0e-18 ? 0.5 * ownLow / allBefore : 0.0, wantedOne = allBefore > 1.0e-18 ? 0.25 * ownOne / allBefore : 0.0;
+                double low = energy (1) + energy (2) + energy (3), high = 0.0;
+                for (int k = 4; k < half; ++k) high += energy (k);
+                if (wantedLow > 1.0e-4 && low > 0.0 && high > 0.0 && low / (low + high) < wantedLow)
+                {
+                    const float g = (float) std::sqrt (low * (1.0 - wantedLow) / (wantedLow * high));
+                    for (int k = 4; k < half; ++k) { shaped[(size_t) k * 2] *= g; shaped[(size_t) k * 2 + 1] *= g; }
+                    high *= (double) g * g;
+                }
+                const double one = energy (1), rest = low - one + high;
+                if (wantedOne > 1.0e-4 && one > 0.0 && rest > 0.0 && one / (one + rest) < wantedOne)
+                {
+                    const float g = (float) std::sqrt (one * (1.0 - wantedOne) / (wantedOne * rest));
+                    for (int k = 2; k < half; ++k) { shaped[(size_t) k * 2] *= g; shaped[(size_t) k * 2 + 1] *= g; }
+                }
+                juce::ignoreUnused (lowBefore);
             }
+            double heardAfter = 0.0, allAfter = 0.0;
             for (int k = 1; k < half; ++k)
             {
                 const double after = (double) shaped[(size_t) k * 2] * shaped[(size_t) k * 2] + (double) shaped[(size_t) k * 2 + 1] * shaped[(size_t) k * 2 + 1];
                 heardAfter += after * weight[(size_t) k]; allAfter += after;
             }
-            // As loud as the frame it came from where it is heard, and never more than 3 dB away from it over the whole band.
-            double match = heardAfter > 1.0e-18 ? std::sqrt (heardBefore / heardAfter) : 1.0;
-            if (allAfter > 1.0e-18 && allBefore > 1.0e-18)
-            {
-                const double band = match * std::sqrt (allAfter / allBefore);
-                match *= juce::jlimit (0.708, 1.413, band) / band;
-            }
+            // As loud as the frame it came from over the whole band.
+            juce::ignoreUnused (heardAfter);
+            const double match = allAfter > 1.0e-18 ? std::sqrt (allBefore / allAfter) : 1.0;
             for (auto& v : shaped) v *= (float) match;
+            // And, for a voice to look up, the gain that keeps it as loud as that frame through a low-pass
+            // with its cutoff at each of kLifeCompPoints places above the note (never more than 12 dB either way).
+            if (levelOut != nullptr)
+            {
+                float* row = levelOut + (size_t) f * (size_t) T::kLifeComp;
+                for (int slope = 0; slope < 2; ++slope)
+                    for (int i = 0; i < T::kLifeCompPoints; ++i)
+                    {
+                        const float cutoff = std::exp2 (0.5f * (float) i);   // in harmonics
+                        const int top = juce::jmin (half - 1, (int) (cutoff * (slope == 0 ? 6.0f : 12.0f)) + 2);   // beyond that nothing gets through
+                        double mine = 0.0, own = 0.0;
+                        for (int k = 1; k <= top; ++k)
+                        {
+                            const double r = (double) T::lifeResponse (slope, (float) k / cutoff);
+                            mine += r * ((double) shaped[(size_t) k * 2] * shaped[(size_t) k * 2] + (double) shaped[(size_t) k * 2 + 1] * shaped[(size_t) k * 2 + 1]);
+                            own  += r * ((double) src[(size_t) k * 2] * src[(size_t) k * 2] + (double) src[(size_t) k * 2 + 1] * src[(size_t) k * 2 + 1]);
+                        }
+                        row[slope * T::kLifeCompPoints + i] = mine > 1.0e-18 && own > 1.0e-18 ? (float) juce::jlimit (0.25, 4.0, std::sqrt (own / mine)) : 1.0f;
+                    }
+            }
 
             // Band-limited copies, straight from the harmonics.
             float* out = dst + ((size_t) f * T::kLevels) * T::kStride;
@@ -427,17 +627,28 @@ namespace
     }
 }
 
+float Tables::journeyAway (double travelled) noexcept
+{
+    if (travelled <= 0.0) return 0.0f;
+    if (travelled >= kJourneyAway) return 1.0f;
+    const double left = 1.0 - travelled / kJourneyAway;
+    return (float) (1.0 - left * left);   // quickly at first: a third of the way after fifteen seconds, three quarters after forty-five
+}
+
 double Tables::walkStep (int frames) noexcept
 {
     return frames <= 16 ? 1.0 / 6.0 : frames <= 32 ? 0.25 : 0.4;   // a big table takes longer to make: fewer, wider steps
 }
 
-void Tables::buildVariant (const float* base, int frames, uint32_t idea, float* dst, WalkSource* kept)
+void Tables::buildVariant (const float* base, int frames, uint32_t idea, float* dst, WalkSource* kept, uint32_t home, float* level)
 {
     if (idea < (uint32_t) kLifeVariants)
+    {
         buildFixedVariant (base, frames, idea, dst);
+        if (level != nullptr) std::fill (level, level + (size_t) frames * (size_t) kLifeComp, 1.0f);
+    }
     else
-        buildWalk (base, frames, idea, dst, kept);
+        buildWalk (base, frames, idea, home == 0xffffffffu ? idea : home, dst, kept, level);
 }
 
 void Tables::buildLife (const float* base, int frames, std::vector<float>& life)

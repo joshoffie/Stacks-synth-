@@ -193,6 +193,10 @@ public:
     explicit StacksKeyboard (juce::MidiKeyboardState&);
     void resized() override;
 
+    // What counts as pressed. Given this, a key is drawn down exactly when the audio engine has it down
+    // (StacksAudioProcessor::keyIsDown), whatever played it; without it, when JUCE's keyboard state says so.
+    void showKeysFrom (std::function<bool (int)> isDown);
+
     // The computer keyboard plays too: a w s e d f t g y h u j k o l p ; from the
     // base octave, Z and X move that octave. The editor forwards key events here
     // from anywhere in the window, and swallows the ones that play notes.
@@ -210,6 +214,19 @@ protected:
     void drawBlackNote (int midiNoteNumber, juce::Graphics&, juce::Rectangle<float> area, bool isDown, bool isOver,
                         juce::Colour noteFillColour) override;
     juce::String getWhiteNoteText (int midiNoteNumber) override;
+
+private:
+    struct Poll : juce::Timer
+    {
+        explicit Poll (StacksKeyboard& k) : owner (k) {}
+        void timerCallback() override { owner.refreshKeysDown(); }
+        StacksKeyboard& owner;
+    };
+    void refreshKeysDown();
+    void mapComputerKeys();
+    std::function<bool (int)> engineHasDown;
+    bool drawnDown[128] {};
+    Poll poll { *this };
 };
 
 } // namespace stacks

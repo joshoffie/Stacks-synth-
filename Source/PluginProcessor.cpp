@@ -102,6 +102,7 @@ StacksAudioProcessor::StacksAudioProcessor()
     reloadUserWaves();
     reloadCustomWaves();
     reloadLifeHold();
+    keyboardState.addListener (this);
 
     refreshModels();
     loadEngineFromSettings();
@@ -117,6 +118,7 @@ StacksAudioProcessor::StacksAudioProcessor()
 
 StacksAudioProcessor::~StacksAudioProcessor()
 {
+    keyboardState.removeListener (this);
     if (voiceContext.mts != nullptr)
     {
         MTS_DeregisterClient (voiceContext.mts);
@@ -171,11 +173,21 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     buffer.clear();
 
     const int numSamples = buffer.getNumSamples();
-    keyboardState.processNextMidiBuffer (midi, 0, numSamples, true);
+    // The keys: the host's notes are already in `midi`; JUCE's picture of the keyboard follows them (the
+    // on-screen keys use it to know what they are holding), the keys played on screen join them from our
+    // own queue (JUCE's forgets a press older than half a second), and what is held is read off the result.
+    hostMidiReader.store (juce::Thread::getCurrentThreadId(), std::memory_order_release);
+    keyboardState.processNextMidiBuffer (midi, 0, numSamples, false);
+    hostMidiReader.store ({}, std::memory_order_release);
+    takeKeys (midi);
+    std::copy (std::begin (keysHeld), std::end (keysHeld), std::begin (keysHeldBefore));
+    followKeys (midi);
 
     // A new sound was picked: the old one stops dead (voices, preview, tails).
+    bool cut = false;
     if (hardCutPending.exchange (false, std::memory_order_acq_rel))
     {
+        cut = true;
         synth.allNotesOff (0, false);
         for (int& n : previewNotes) n = -1;
         previewRemaining = 0;
@@ -192,11 +204,11 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     {
         previewPending.store (false, std::memory_order_relaxed);
         for (int n : previewNotes)
-            if (n >= 0) midi.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+            if (n >= 0) midi.addEvent (juce::MidiMessage::noteOff (kPreviewChannel, n), 0);
         for (int k = 0; k < 3; ++k)
         {
             previewNotes[k] = previewRequest.notes[k];
-            if (previewNotes[k] >= 0) midi.addEvent (juce::MidiMessage::noteOn (1, previewNotes[k], 0.8f), 0);
+            if (previewNotes[k] >= 0) midi.addEvent (juce::MidiMessage::noteOn (kPreviewChannel, previewNotes[k], 0.8f), 0);
         }
         previewRemaining = juce::jmax (1, previewRequest.lengthSamples);
     }
@@ -205,7 +217,7 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
         if (previewRemaining <= numSamples)
         {
             for (int& n : previewNotes)
-                if (n >= 0) { midi.addEvent (juce::MidiMessage::noteOff (1, n), previewRemaining - 1); n = -1; }
+                if (n >= 0) { midi.addEvent (juce::MidiMessage::noteOff (kPreviewChannel, n), previewRemaining - 1); n = -1; }
             previewRemaining = 0;
         }
         else
@@ -230,6 +242,12 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     }
     const int lifeLevel = params.geti (P::life);
     const bool lifeHeld = lifeHold.on && lifeLevel > 0;
+    {
+        // the knobs travel with oscillator A's table: each destination of its journey is a setting of theirs too
+        double moment = 0.0, travelled = 0.0;
+        const bool travelling = lifeShapes.journey (0, moment, travelled);
+        life.setJourney (travelling, moment, travelled);
+    }
     life.apply (params, lifeLevel, numSamples, lifeHeld);
     // The tables' own shapes: how far toward where each oscillator's drift has taken its table, and
     // where on its ring of keyframes it is (also shown by the wave displays). The drift only runs
@@ -259,7 +277,7 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
         }
         // at most twenty keyframes a second, however hard it is played
         const float keys = table != nullptr && sounding ? juce::jmin (20.0f * blockSeconds, life.walkSeconds (o) / (float) Tables::walkStep (table->frames)) : 0.0f;
-        const LifeShapes::Hold hold { lifeHold.key[o], lifeHold.t[o] };
+        const LifeShapes::Hold hold { lifeHold.key[o], lifeHold.t[o], lifeHold.home[o] };
         const float pos = lifeShapes.tick (o, table, keys, blockSeconds, lifeHeld ? &hold : nullptr, voiceContext.lifeRing[o], sounding);
         voiceContext.lifeShapePos[o] = pos;
         lifeShapePosShown[(size_t) o].store (pos, std::memory_order_relaxed);
@@ -324,7 +342,19 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
             ap.pattern = lane;
             ap.patternSteps = juce::jlimit (2, kSeqMaxSteps, params.geti (P::seq_steps));
         }
+        // Keys that are already down keep meaning what they show. Switched on under them, the arpeggiator
+        // takes them over (their plain notes are let go first); switched off, or after a new sound cut
+        // everything, they sound again as themselves.
+        const bool arpOn = ap.mode != 0;
+        if (arpOn && ! arpWasOn)
+        {
+            synth.allNotesOff (0, true);
+            addHeldKeys (midi);
+        }
         arp.process (midi, numSamples, ap, currentBpm, ppq, hostPlaying);
+        if (! arpOn && (arpWasOn || cut))
+            addHeldKeys (midi);
+        arpWasOn = arpOn;
     }
 
     // Free-running LFOs: phase and value at the start of this block, shared by
@@ -388,6 +418,9 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     }
 
     synth.renderNextBlock (buffer, midi, 0, numSamples);
+    // No note may go on sounding as if held once its key is up: whatever let one slip, it is let go here.
+    for (int v = 0; v < synth.getNumVoices(); ++v)
+        static_cast<SynthVoice*> (synth.getVoice (v))->releaseIfLeftHanging();
 
     // The dry synth for the tuner (reverb and chorus would smear the pitch).
     {
@@ -1197,11 +1230,129 @@ void StacksAudioProcessor::reloadSequence()
     }
 }
 
+// The keys. A key pressed on screen or on the computer keyboard reaches JUCE's keyboard state on the
+// message thread; from there it goes into our queue and joins the audio thread's stream at the next
+// block. The host's notes reach the same state on the audio thread and are in the stream already.
+void StacksAudioProcessor::handleNoteOn (juce::MidiKeyboardState*, int midiChannel, int midiNoteNumber, float velocity)
+{
+    if (hostMidiReader.load (std::memory_order_acquire) == juce::Thread::getCurrentThreadId())
+        return;
+    pushKey ({ (juce::uint8) juce::jlimit (0, 127, midiNoteNumber), (juce::uint8) juce::jlimit (1, 16, midiChannel),
+               (juce::uint8) juce::jlimit (1, 127, juce::roundToInt (velocity * 127.0f)), true, juce::Time::getMillisecondCounter() });
+}
+
+void StacksAudioProcessor::handleNoteOff (juce::MidiKeyboardState*, int midiChannel, int midiNoteNumber, float)
+{
+    if (hostMidiReader.load (std::memory_order_acquire) == juce::Thread::getCurrentThreadId())
+        return;
+    pushKey ({ (juce::uint8) juce::jlimit (0, 127, midiNoteNumber), (juce::uint8) juce::jlimit (1, 16, midiChannel), 0, false, juce::Time::getMillisecondCounter() });
+}
+
+bool StacksAudioProcessor::voiceSounding (int note, bool withKeyDown) const
+{
+    for (int v = 0; v < synth.getNumVoices(); ++v)
+        if (auto* voice = synth.getVoice (v))
+            if (voice->isVoiceActive() && voice->getCurrentlyPlayingNote() == note && (! withKeyDown || voice->isKeyDown()))
+                return true;
+    return false;
+}
+
+void StacksAudioProcessor::pushKey (const KeyEvent& e)
+{
+    int start1, size1, start2, size2;
+    keyQueue.prepareToWrite (1, start1, size1, start2, size2);
+    if (size1 > 0)      keyEvents[start1] = e;
+    else if (size2 > 0) keyEvents[start2] = e;
+    else                keyQueueOverflowed.store (true, std::memory_order_release);   // hundreds of presses with no audio running: everything is let go when it runs again
+    keyQueue.finishedWrite (size1 + size2);
+}
+
+void StacksAudioProcessor::takeKeys (juce::MidiBuffer& midi)
+{
+    int start1, size1, start2, size2;
+    keyQueue.prepareToRead (keyQueue.getNumReady(), start1, size1, start2, size2);
+    const int count = size1 + size2;
+    auto at = [&] (int i) -> const KeyEvent& { return keyEvents[i < size1 ? start1 + i : start2 + (i - size1)]; };
+    if (keyQueueOverflowed.exchange (false, std::memory_order_acq_rel))
+    {
+        for (int ch = 1; ch <= 16; ++ch) midi.addEvent (juce::MidiMessage::allNotesOff (ch), 0);
+    }
+    else if (count > 0 && juce::Time::getMillisecondCounter() - at (0).at > 400)
+    {
+        // Audio was not running while these were played. Replaying them now would be a burst of notes
+        // nobody is playing any more: only what they leave held, or let go, is passed on.
+        juce::uint16 after[128];
+        std::copy (std::begin (keysHeld), std::end (keysHeld), std::begin (after));
+        juce::uint8 velocity[128] {};
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& e = at (i);
+            const auto bit = (juce::uint16) (1u << (e.channel - 1));
+            if (e.on) { after[e.note] = (juce::uint16) (after[e.note] | bit); velocity[e.note] = e.velocity; }
+            else      after[e.note] = (juce::uint16) (after[e.note] & ~bit);
+        }
+        for (int n = 0; n < 128; ++n)
+            for (int ch = 1; ch <= 16; ++ch)
+            {
+                const auto bit = (juce::uint16) (1u << (ch - 1));
+                if ((after[n] & bit) != 0 && (keysHeld[n] & bit) == 0)      midi.addEvent (juce::MidiMessage::noteOn (ch, n, (juce::uint8) juce::jmax (1, (int) velocity[n])), 0);
+                else if ((after[n] & bit) == 0 && (keysHeld[n] & bit) != 0) midi.addEvent (juce::MidiMessage::noteOff (ch, n), 0);
+            }
+    }
+    else
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& e = at (i);
+            midi.addEvent (e.on ? juce::MidiMessage::noteOn ((int) e.channel, (int) e.note, e.velocity) : juce::MidiMessage::noteOff ((int) e.channel, (int) e.note), 0);
+        }
+    }
+    keyQueue.finishedRead (count);
+}
+
+void StacksAudioProcessor::followKeys (const juce::MidiBuffer& midi)
+{
+    for (const auto meta : midi)
+    {
+        const auto m = meta.getMessage();
+        const int ch = m.getChannel();
+        if (ch < 1 || ch > 16)
+            continue;
+        const auto bit = (juce::uint16) (1u << (ch - 1));
+        if (m.isNoteOn())
+        {
+            keysHeld[m.getNoteNumber()] = (juce::uint16) (keysHeld[m.getNoteNumber()] | bit);
+            keyVelocity[m.getNoteNumber()] = m.getVelocity();
+        }
+        else if (m.isNoteOff())
+            keysHeld[m.getNoteNumber()] = (juce::uint16) (keysHeld[m.getNoteNumber()] & ~bit);
+        else if (m.isAllNotesOff() || m.isAllSoundOff())
+            for (auto& k : keysHeld) k = (juce::uint16) (k & ~bit);
+    }
+    for (int n = 0; n < 128; ++n)
+        keysShown[(size_t) n].store (keysHeld[n], std::memory_order_relaxed);
+}
+
+void StacksAudioProcessor::addHeldKeys (juce::MidiBuffer& midi) const
+{
+    for (int n = 0; n < 128; ++n)
+        for (int ch = 1; ch <= 16; ++ch)
+            if ((keysHeldBefore[n] & (1u << (ch - 1))) != 0)
+                midi.addEvent (juce::MidiMessage::noteOn (ch, n, (juce::uint8) juce::jmax (1, (int) keyVelocity[n])), 0);
+}
+
 // Freeze. The hold is written on the message thread from what the audio thread
-// last showed (the keyframe of its drift each oscillator's table is at and how
-// far past it, where Life has every knob it moves), kept in the state tree like
+// last showed (the keyframe each oscillator's table has reached on its journey,
+// how far past it and where it set out; where Life has every knob it moves), kept in the state tree like
 // the sequence, and handed to the audio thread from there: so the button, a
 // loaded project and a loaded patch all arrive the same way.
+void StacksAudioProcessor::seedLife (juce::int64 seed)
+{
+    lifeShapes.seed (seed);
+    life = Life (seed);
+    life.prepare (currentSampleRate);
+}
+
 bool StacksAudioProcessor::lifeFrozen() const
 {
     return apvts.state.getChildWithName (Patch::lifeHoldTreeType()).getProperty (Patch::lifeHoldProperty()).toString().isNotEmpty();
@@ -1221,12 +1372,14 @@ void StacksAudioProcessor::setLifeFrozen (bool frozen)
             pos -= (float) LifeShapes::kRing * std::floor (pos / (float) LifeShapes::kRing);
             const int slot = juce::jmin (LifeShapes::kRing - 1, (int) pos);
             uint32_t key = lifeShapes.ideaShown (o, slot);
+            const uint32_t home = lifeShapes.homeKey (o);
             float t = pos - (float) slot;
-            if (key == LifeShapes::kNone) { key = lifeShapes.homeKey (o); t = 0.0f; }   // an oscillator with nothing drifting yet: where its drift would start
+            if (key == LifeShapes::kNone) { key = home; t = 0.0f; }   // an oscillator with nothing travelling yet: where it would set out
             juce::Array<juce::var> one;
             one.add ((juce::int64) key);
             one.add ((juce::int64) key + 1);
             one.add ((double) t);
+            one.add ((juce::int64) home);
             shapes.add (juce::var (one));
         }
         for (int k = 0; k < Life::kTargets; ++k)
@@ -1250,12 +1403,15 @@ StacksAudioProcessor::LifeHold StacksAudioProcessor::parseLifeHold (const juce::
     for (int o = 0; o < kNumOscs; ++o)
     {
         h.key[o] = LifeShapes::kFirstKey; h.t[o] = 0.0f;
+        juce::int64 home = -1;
         if (o < shapes.size() && shapes[o].isArray() && shapes[o].size() >= 3)
         {
             h.key[o] = (uint32_t) (juce::int64) shapes[o][0];
             h.t[o] = juce::jlimit (0.0f, 1.0f, (float) (double) shapes[o][2]);
+            if (shapes[o].size() >= 4) home = (juce::int64) shapes[o][3];
         }
         h.key[o] = juce::jlimit (LifeShapes::kFirstKey, 0xfff00000u, h.key[o]);   // room for the keyframes after it
+        h.home[o] = home < 0 ? h.key[o] : (uint32_t) juce::jlimit ((juce::int64) LifeShapes::kFirstKey, (juce::int64) h.key[o], home);   // an older hold says nothing of where it set out: it is at home
     }
     const auto knobs = parsed["knobs"];
     for (int k = 0; k < Life::kTargets; ++k)

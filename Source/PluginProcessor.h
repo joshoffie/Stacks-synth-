@@ -62,6 +62,7 @@ class StacksAudioProcessor : public juce::AudioProcessor,
                              private juce::AudioProcessorParameter::Listener,
                              private juce::AudioProcessorValueTreeState::Listener,
                              private juce::ValueTree::Listener,
+                             private juce::MidiKeyboardState::Listener,
                              private juce::AsyncUpdater
 {
 public:
@@ -95,6 +96,12 @@ public:
     //==========================================================================
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;
+    // The keys. Whatever plays a note (the host, a MIDI keyboard, the on-screen keys, the computer
+    // keyboard) joins one stream on the audio thread, in order and never dropped, and what the on-screen
+    // keyboard draws as pressed is read back from that stream: a key is down on screen exactly when the
+    // engine has it down.
+    bool keyIsDown (int note) const noexcept               { return keysShown[(size_t) juce::jlimit (0, 127, note)].load (std::memory_order_relaxed) != 0; }
+    bool voiceSounding (int note, bool withKeyDown = false) const;   // for the checks, with the audio not running: is any voice playing this note (at all, or with its key still down)
 
     //==========================================================================
     // Lab API — call from the message thread. Changes are announced through
@@ -217,6 +224,7 @@ public:
     // Morphs and A's warp have drifted to), while the rest of Life goes on.
     // Kept in the state tree, so it is saved with the project and the patch.
     bool lifeFrozen() const;
+    void seedLife (juce::int64 seed);   // for the checks, before anything plays: the same journey every time
     void setLifeFrozen (bool);
     int synthRowsMask() const;              // which Synth sections are on show (bit per row); 0 = all
     void setSynthRowsMask (int mask);
@@ -368,7 +376,7 @@ private:
     std::array<std::atomic<float>, kNumOscs> lifeShapePosShown {};
     std::array<std::atomic<float>, Life::kTargets> lifeOffsetShown {};   // where Life has each of its knobs now, for Freeze to catch
     LifeShapes lifeShapes;                                // makes new shapes for the tables while they play
-    struct LifeHold { bool on = false; uint32_t key[kNumOscs] {}; float t[kNumOscs] {}; float offset[Life::kTargets] {}; };   // per oscillator: the keyframe of its drift and how far past it; where every knob was
+    struct LifeHold { bool on = false; uint32_t key[kNumOscs] {}, home[kNumOscs] {}; float t[kNumOscs] {}; float offset[Life::kTargets] {}; };   // per oscillator: the keyframe its table's journey has reached, how far past it, and where the journey set out; where every knob was
     static LifeHold parseLifeHold (const juce::String& json);
     void reloadLifeHold();                                // the state tree's hold, handed to the audio thread
     LifeHold lifeHold;                                    // the audio thread's
@@ -426,6 +434,25 @@ private:
     int previewNotes[3] { -1, -1, -1 };                    // audio thread: what is sounding now
     int previewRootNote = 60;                               // C by default; a song's key after song mode
     int previewRemaining = 0;
+    static constexpr int kPreviewChannel = 16;             // a preview's notes keep to a channel of their own, so one ending never lets go of a key the player is holding
+
+    // ---- the keys ------------------------------------------------------------
+    void handleNoteOn (juce::MidiKeyboardState*, int midiChannel, int midiNoteNumber, float velocity) override;
+    void handleNoteOff (juce::MidiKeyboardState*, int midiChannel, int midiNoteNumber, float velocity) override;
+    struct KeyEvent { juce::uint8 note = 0, channel = 1, velocity = 0; bool on = false; juce::uint32 at = 0; };
+    static constexpr int kKeyQueue = 512;
+    void pushKey (const KeyEvent&);                        // message thread: a key pressed or let go on screen or on the computer keyboard
+    void takeKeys (juce::MidiBuffer&);                     // audio thread: those join the stream, every one, in order
+    void followKeys (const juce::MidiBuffer&);             // audio thread: what is held once this block's notes are in
+    void addHeldKeys (juce::MidiBuffer&) const;            // audio thread: note-ons for every key that was held before this block
+    juce::AbstractFifo keyQueue { kKeyQueue };
+    KeyEvent keyEvents[kKeyQueue];
+    std::atomic<bool> keyQueueOverflowed { false };
+    std::atomic<juce::Thread::ThreadID> hostMidiReader { {} };   // the thread that is reading the host's notes into keyboardState right now
+    juce::uint16 keysHeld[128] {}, keysHeldBefore[128] {};       // per note, the channels holding it (audio thread)
+    juce::uint8 keyVelocity[128] {};
+    std::array<std::atomic<juce::uint16>, 128> keysShown {};
+    bool arpWasOn = false;
     std::unique_ptr<ModelDownloader> downloader;
     int lastDownloadPercent = -1;
     LabState labState;

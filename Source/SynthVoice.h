@@ -197,6 +197,11 @@ private:
     void updateEnvelopes (const SynthParams&);
     void beginNote (int midiNoteNumber, float velocity, int pitchWheel, int midiChannel);   // what startNote does once the voice is free
     void hardReset() noexcept;   // everything silent and at rest, instantly (only ever after a fade)
+public:
+    // A voice still sounding at full with its key up and no pedal holding it should not exist; if one
+    // ever does, it is let go like any released note. Called once a block, after the synth has rendered.
+    void releaseIfLeftHanging();
+private:
 
     float readWave (int osc, int wave, float mip, float morph, float phase) const noexcept;
     // One warped sample: Sync crossfades into the reset over the last tenth of
@@ -262,6 +267,7 @@ private:
     // voice begins when the fade is done.
     static constexpr int kFadeSamples = 128;
     bool fadePending = false;
+    bool letGo = false;                           // this note has had its note-off
     int fadeRemaining = 0;
     struct PendingNote { int note = 60; float velocity = 1.0f; int wheel = 8192; int channel = 1; bool armed = false; } pending;
 
@@ -269,6 +275,7 @@ private:
     float foldPrevA[kMaxUnison] {}, foldPrevB[kMaxUnison] {}, foldPrevC[kMaxUnison] {};   // the fold warp's previous inputs
     float lifeAmt[kNumOscs] {}, lifePos[kNumOscs] {};   // Life's table shape for this sub-block: how far toward it each oscillator reads (eased, so a ring coming in or going out is never a step), and where
     bool lifeAmtSnap = true;                      // a new note starts at the amount there is
+    float lifeGain[kNumOscs] { 1.0f, 1.0f, 1.0f };   // what keeps each oscillator's travelling table as loud as its own through this note's filter
     float lifeNoteOffset = 0.0f;                  // each note sits a little apart on the ring, so two notes never have quite the same wave
     float lifeSpread = 0.0f;                      // that offset as it is now: it eases to nothing while the tables are frozen
     int lifeSlot0[kNumOscs] {}, lifeSlot1[kNumOscs] {};   // the two ring slots each oscillator reads between this sub-block

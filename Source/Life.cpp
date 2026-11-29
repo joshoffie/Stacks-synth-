@@ -1,21 +1,36 @@
 #include "Life.h"
+#include "Wavetable.h"
 #include <cmath>
 
 namespace stacks
 {
 
-// How far each knob may wander at level 5, as a fraction of its travel. Small on
-// purpose: the movement belongs to the tables' own shapes. Nothing here may be
-// heard as a sweep, so whatever sets how loud or how bright a sound is (the
-// cutoff, the envelope, the mixes) moves least: the cutoff under half an octave.
+// Per knob, as fractions of its travel at level 5: how far it wanders where it is, and the range a
+// destination of the journey may move it by. The wander is small on purpose and nothing in it may be
+// heard as a sweep (the cutoff under half an octave). The journey goes further, but only where a sound
+// survives it: the cutoff opens by up to an octave and a half and hardly closes, an
+// attack never grows long, and nothing that sets how loud a sound is goes down far. Warmth and drive
+// stay near the preset's: a saturator squashes a wave with taller peaks, and the travelling tables have them.
 const Life::Target Life::targets[Life::kTargets] = {
-    { P::oscA_morph, 0.10f }, { P::oscB_morph, 0.08f }, { P::oscC_morph, 0.08f }, { P::oscA_warp_amt, 0.12f }, { P::fm_amount, 0.06f },
-    { P::filter_cutoff, 0.04f }, { P::filter_res, 0.10f }, { P::filter_env, 0.06f },
-    { P::unison_detune, 0.25f }, { P::unison_spread, 0.30f },
-    { P::lfo1_rate, 0.25f }, { P::lfo2_rate, 0.20f },
-    { P::chorus_mix, 0.15f }, { P::delay_mix, 0.10f }, { P::reverb_mix, 0.12f }, { P::dist_drive, 0.08f }, { P::char_sat, 0.10f },
-    { P::aenv_attack, 0.04f }, { P::aenv_release, 0.10f },
+    { P::oscA_morph, 0.05f, -0.30f, 0.30f }, { P::oscB_morph, 0.04f, -0.30f, 0.30f }, { P::oscC_morph, 0.04f, -0.30f, 0.30f },
+    { P::oscA_warp_amt, 0.08f, -0.20f, 0.40f }, { P::fm_amount, 0.04f, 0.0f, 0.20f },
+    { P::filter_cutoff, 0.04f, -0.01f, 0.15f }, { P::filter_res, 0.08f, -0.15f, 0.30f }, { P::filter_env, 0.06f, -0.15f, 0.25f },
+    { P::unison_detune, 0.20f, -0.20f, 0.35f }, { P::unison_spread, 0.25f, -0.30f, 0.30f },
+    { P::lfo1_rate, 0.20f, -0.30f, 0.30f }, { P::lfo2_rate, 0.15f, -0.30f, 0.30f },
+    { P::chorus_mix, 0.10f, -0.10f, 0.15f }, { P::delay_mix, 0.08f, -0.08f, 0.12f }, { P::reverb_mix, 0.08f, -0.08f, 0.12f },
+    { P::dist_drive, 0.04f, 0.0f, 0.05f }, { P::char_sat, 0.05f, -0.03f, 0.05f },
+    { P::aenv_attack, 0.04f, -0.05f, 0.03f }, { P::aenv_release, 0.08f, -0.10f, 0.20f },
 };
+
+namespace
+{
+    float journeyHash (uint32_t destination, uint32_t knob, uint32_t salt) noexcept   // 0..1, fixed per destination and knob
+    {
+        uint32_t x = destination * 0x9e3779b1u + knob * 0x85ebca6bu + salt * 0xc2b2ae35u + 0x27d4eb2fu;
+        x ^= x >> 15; x *= 0x2c1b3c6dU; x ^= x >> 12; x *= 0x297a2d39U; x ^= x >> 15;
+        return (float) (x & 0xffffffU) / 16777216.0f;
+    }
+}
 
 bool Life::isTarget (int paramIndex) noexcept
 {
@@ -26,6 +41,12 @@ bool Life::isTarget (int paramIndex) noexcept
 float Life::shapeAmount (int level) noexcept
 {
     static const float amounts[kLevels + 1] = { 0.0f, 0.15f, 0.3f, 0.5f, 0.75f, 1.0f };
+    return amounts[juce::jlimit (0, kLevels, level)];
+}
+
+float Life::journeyAmount (int level) noexcept
+{
+    static const float amounts[kLevels + 1] = { 0.0f, 0.1f, 0.22f, 0.4f, 0.7f, 1.0f };
     return amounts[juce::jlimit (0, kLevels, level)];
 }
 
@@ -104,13 +125,14 @@ void Life::apply (SynthParams& p, int level, int numSamples, bool held) noexcept
             continue;
         for (int t = 0; t < kTargets; ++t)
             kick[t] = juce::jlimit (-1.0f, 1.0f, kick[t] + 0.5f * (rng.nextFloat() * 2.0f - 1.0f));
-        stirFast = juce::jmin (3.0f, stirFast + 1.5f);
-        stirSlow = juce::jmin (1.5f, stirSlow + 0.5f);
+        stirFast = juce::jmin (1.0f, stirFast + 0.5f);
+        stirSlow = juce::jmin (0.5f, stirSlow + 0.15f);
     }
     release = held ? 0.0f : juce::jmin (1.0f, release + dt / 0.5f);
 
-    // The tables' drift: half speed at 1, full speed at 5, each oscillator at a pace of its own that
-    // breathes, and faster for a moment after every note (a push, then a wake that settles).
+    // The tables' journey: half speed at 1, full speed at 5, each oscillator at a pace of its own that
+    // breathes, and a little faster while it is played (a push on every note, then a wake that settles):
+    // held or played, it gets to a new sound in about the same time.
     stirFast *= std::exp (-dt / 0.25f);
     stirSlow *= std::exp (-dt / 2.5f);
     for (int o = 0; o < kNumOscs; ++o)
@@ -119,11 +141,25 @@ void Life::apply (SynthParams& p, int level, int numSamples, bool held) noexcept
         walked[o] = held ? 0.0f : dt * (0.38f + 0.124f * (float) level) * breath * (1.0f + stirFast + stirSlow);
     }
 
+    // Where the journey is: between which two destinations, how far across, and how far from home.
+    const auto destination = (uint32_t) (journeyMoment / Tables::kJourneySegment);
+    const float along = (float) (journeyMoment / Tables::kJourneySegment - (double) destination);
+    const float reach = journeyOn ? Tables::journeyAway (journeyTravelled) * journeyAmount (level) : 0.0f;
+
     for (int t = 0; t < kTargets; ++t)
     {
         const float noise = 0.65f * slow[t].next (dt * speed, rng) + 0.35f * quick[t].next (dt * speed, rng);
         kick[t] *= decay;
         float offset = targets[t].excursion * amount * (0.7f * noise + 0.3f * kick[t]);
+        if (reach > 0.0f)
+        {
+            // each knob crosses to the next destination's setting when it likes, in the first 60% of the way
+            const auto tu = (uint32_t) t;
+            const float span = targets[t].furthest - targets[t].nearest;
+            const float from = targets[t].nearest + span * journeyHash (destination, tu, 0), to = targets[t].nearest + span * journeyHash (destination + 1u, tu, 0);
+            const float x = juce::jlimit (0.0f, 1.0f, (along - 0.3f * journeyHash (destination, tu, 1)) / 0.3f);
+            offset += reach * (from + (to - from) * x * x * (3.0f - 2.0f * x));
+        }
         offset = heldOffset[t] + (offset - heldOffset[t]) * release;   // held: where Freeze caught it
         if (release >= 1.0f) heldOffset[t] = offset;                   // free: a later hold with nothing to restore starts from here
         offsetNow[t] = offset;

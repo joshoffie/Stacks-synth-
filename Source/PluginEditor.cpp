@@ -175,6 +175,7 @@ StacksAudioProcessorEditor::StacksAudioProcessorEditor (StacksAudioProcessor& p)
     modeButton.onClick = [this] { setHome (! showingHome); };
     content.addAndMakeVisible (modeButton);
     setHome (true);
+    keyboard.showKeysFrom ([this] (int note) { return synthProcessor.keyIsDown (note); });   // a key is drawn down when the engine has it down
     content.addAndMakeVisible (keyboard);
 
     synthProcessor.labBroadcaster.addChangeListener (this);

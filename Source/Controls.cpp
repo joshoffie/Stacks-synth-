@@ -593,8 +593,7 @@ StacksKeyboard::StacksKeyboard (juce::MidiKeyboardState& state)
     setBlackNoteWidthProportion (0.6f);
     setVelocity (0.85f, false);    // every click sounds the same; JUCE's default made a click near the top of a key nearly silent
     setKeyPressBaseOctave (baseOctave);   // the computer keys start at C3; Z and X move them
-    for (int i = 0; kKeyLetters[i] != 0; ++i)
-        setKeyPressForNote (juce::KeyPress (kKeyLetters[i], 0, 0), i);
+    mapComputerKeys();
     setColour (juce::MidiKeyboardComponent::keySeparatorLineColourId, juce::Colour (0xff0b0c0e));
     setColour (juce::MidiKeyboardComponent::shadowColourId, juce::Colours::transparentBlack);
 }
@@ -625,11 +624,48 @@ bool StacksKeyboard::noteKeyPressed (const juce::KeyPress& key)
     return false;
 }
 
+void StacksKeyboard::mapComputerKeys()
+{
+    for (int i = 0; kKeyLetters[i] != 0; ++i)
+        setKeyPressForNote (juce::KeyPress (kKeyLetters[i], 0, 0), i);
+}
+
+// Moving the octave while keys are held: JUCE would leave the notes they were holding sounding at the
+// old octave with nothing to ever let them go. They are let go first, and the keys still down play at
+// the new octave at once. The lowest octave still puts every computer key on a key that is drawn.
 void StacksKeyboard::shiftOctave (int delta)
 {
-    baseOctave = juce::jlimit (1, 7, baseOctave + delta);
+    const int next = juce::jlimit (2, 7, baseOctave + delta);
+    if (next == baseOctave)
+        return;
+    clearKeyMappings();   // lets go of everything the computer keys (and the mouse) are holding
+    mapComputerKeys();
+    baseOctave = next;
     setKeyPressBaseOctave (baseOctave);
+    keyStateChanged (true);
     repaint();
+}
+
+void StacksKeyboard::showKeysFrom (std::function<bool (int)> isDown)
+{
+    engineHasDown = std::move (isDown);
+    poll.startTimerHz (30);
+}
+
+void StacksKeyboard::refreshKeysDown()
+{
+    if (! engineHasDown)
+        return;
+    for (int n = 0; n < 128; ++n)
+    {
+        const bool down = engineHasDown (n);
+        if (down != drawnDown[n])
+        {
+            drawnDown[n] = down;
+            if (n >= getRangeStart() && n <= getRangeEnd())
+                repaint (getRectangleForKey (n).getSmallestIntegerContainer().expanded (1));
+        }
+    }
 }
 
 namespace
@@ -684,6 +720,7 @@ void StacksKeyboard::paintBlackKey (juce::Graphics& g, juce::Rectangle<float> ar
 void StacksKeyboard::drawWhiteNote (int midiNoteNumber, juce::Graphics& g, juce::Rectangle<float> area, bool isDown, bool isOver,
                                     juce::Colour, juce::Colour)
 {
+    if (engineHasDown) isDown = engineHasDown (midiNoteNumber);   // pressed means the engine has it down
     paintWhiteKey (g, area, isDown, isOver);
     const auto key = area.reduced (0.5f, 0.0f).withTrimmedBottom (1.0f);
     const auto text = getWhiteNoteText (midiNoteNumber);
@@ -704,6 +741,7 @@ void StacksKeyboard::drawWhiteNote (int midiNoteNumber, juce::Graphics& g, juce:
 
 void StacksKeyboard::drawBlackNote (int midiNoteNumber, juce::Graphics& g, juce::Rectangle<float> area, bool isDown, bool isOver, juce::Colour)
 {
+    if (engineHasDown) isDown = engineHasDown (midiNoteNumber);
     paintBlackKey (g, area, isDown, isOver);
     if (const auto letter = keyLetterFor (midiNoteNumber, baseOctave); letter != 0 && area.getWidth() >= 9.0f)
     {
@@ -727,7 +765,7 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
     caption.setFont (StacksLookAndFeel::font (11.0f, true));
     caption.setColour (juce::Label::textColourId, colours::muted);
     caption.setJustificationType (juce::Justification::centredRight);
-    caption.setTooltip ("Life: the wavetables themselves drift as you play, every harmonic on its own path, stirred up a little by every note, so the sound is never quite the same twice. Off is the preset exactly; 1 is barely there, 5 is a lot.");
+    caption.setTooltip ("Life: the sound travels while you play. Each wavetable moves from its own wave through one newly invented wave after another, about every twenty seconds, and the filter and the rest go with it: the longer you play, the further from the preset. Freeze keeps what you find. Off is the preset exactly; 1 stays close, 5 goes anywhere.");
     if (! compact) addAndMakeVisible (caption);
     const int count = compact ? 1 : Life::kLevels + 1;
     for (int i = 0; i < count; ++i)
@@ -738,8 +776,8 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
         b->setMouseClickGrabsKeyboardFocus (false);
         b->setColour (juce::TextButton::buttonOnColourId, colours::accent);
         b->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-        b->setTooltip (compact ? "Life: the wavetables themselves drift as you play, every harmonic on its own path, stirred up a little by every note, so the sound is never quite the same twice. Off is the preset exactly. Click to pick an amount, 1 (barely there) to 5 (a lot)."
-                               : i == 0 ? "Off: the preset exactly" : "Life " + juce::String (i) + (i == 1 ? ": barely there" : i == 5 ? ": a lot" : ""));
+        b->setTooltip (compact ? "Life: the sound travels while you play. Each wavetable moves from its own wave through one newly invented wave after another, about every twenty seconds, and the filter and the rest go with it: the longer you play, the further from the preset. Freeze keeps what you find. Off is the preset exactly. Click to pick an amount, 1 (stays close) to 5 (goes anywhere)."
+                               : i == 0 ? "Off: the preset exactly" : "Life " + juce::String (i) + (i == 1 ? ": stays close to the preset" : i == 5 ? ": travels anywhere" : ""));
         if (compact)
         {
             styleAsTab (*b);                         // the header's quiet look; lit when Life is on
@@ -747,7 +785,7 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
             b->onClick = [this]
             {
                 juce::PopupMenu menu;
-                menu.addSectionHeader ("Life: the wavetables drift as you play");
+                menu.addSectionHeader ("Life: the sound travels as you play");
                 menu.addItem (1, "Off: the preset exactly", true, level() == 0);
                 static const char* const names[] = { "1  barely there", "2  gentle", "3  noticeable", "4  restless", "5  a lot" };
                 for (int l = 1; l <= Life::kLevels; ++l) menu.addItem (l + 1, names[l - 1], true, level() == l);
@@ -779,7 +817,7 @@ void LifeSwitch::enableFreeze (std::function<bool()> frozenNow, std::function<vo
     freezeButton.setMouseClickGrabsKeyboardFocus (false);
     freezeButton.setColour (juce::TextButton::buttonOnColourId, colours::accent);
     freezeButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-    freezeButton.setTooltip ("Freeze: holds everything Life is doing exactly as it is right now: the waves the tables have drifted to and every knob it has moved. Nothing wanders until you click again, and it is saved with the sound.");
+    freezeButton.setTooltip ("Freeze: keeps the sound Life has got to, exactly as it is right now: the waves the tables have reached and every knob it has moved. Nothing travels until you click again, and it is saved with the sound.");
     if (compact)
     {
         styleAsTab (freezeButton);

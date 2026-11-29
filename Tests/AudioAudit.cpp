@@ -113,6 +113,7 @@ namespace
         void setLiving (bool on)
         {
             living = on;
+            if (on) shapes.seed (4242);   // the same journey every time
             if (! on)
             {
                 for (int o = 0; o < kNumOscs; ++o) { shapes.tick (o, nullptr, 0.0f, 0.0f, nullptr, ctx.lifeRing[o]); ctx.lifeRing[o] = {}; }

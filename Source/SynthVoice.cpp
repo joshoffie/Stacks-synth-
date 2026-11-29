@@ -214,6 +214,7 @@ void SynthVoice::beginNote (int midiNoteNumber, float vel, int pitchWheel, int m
     lifeNoteOffset = 0.5f * rng.nextFloat();
     lifeSpread = ctx.lifeHeld ? 0.0f : lifeNoteOffset;
     lifeAmtSnap = true;
+    letGo = false;
     subPhase = 0.0f;
     for (int k = 0; k < kNumLfos; ++k)
     {
@@ -237,6 +238,14 @@ void SynthVoice::stopNote (float, bool allowTailOff)
 {
     if (allowTailOff)
     {
+        if (fadePending && pending.armed)
+        {
+            // The note being let go has not begun: this voice was taken from another note and is still
+            // fading that one out. It never begins (begun later, it would sound with no key holding it).
+            pending.armed = false;
+            return;
+        }
+        letGo = true;
         ampEnv.noteOff();
         filterEnv.noteOff();
         modEnv.noteOff();
@@ -254,6 +263,12 @@ void SynthVoice::stopNote (float, bool allowTailOff)
     }
     else
         hardReset();
+}
+
+void SynthVoice::releaseIfLeftHanging()
+{
+    if (isVoiceActive() && ! fadePending && ! letGo && ! isKeyDown() && ! isSustainPedalDown() && ! isSostenutoPedalDown())
+        stopNote (0.0f, true);
 }
 
 void SynthVoice::pitchWheelMoved (int newPitchWheelValue)
@@ -349,7 +364,7 @@ float SynthVoice::readWave (int osc, int wave, float mip, float morph, float pha
     // table with no ring (an offline render) reads its own three.
     const auto& ring = ctx.lifeRing[osc];
     if (ring.table == table)
-        return Tables::readShaped (table->data, ring.slot[lifeSlot0[osc]], ring.slot[lifeSlot1[osc]], table->frames, mip, morph, phase, lifeBlend[osc], lifeAmt[osc]);
+        return Tables::readShaped (table->data, ring.slot[lifeSlot0[osc]], ring.slot[lifeSlot1[osc]], table->frames, mip, morph, phase, lifeBlend[osc], lifeAmt[osc], lifeGain[osc]);
     return Tables::readLife (table->data, table->fixed, table->frames, mip, morph, phase, lifePos[osc], lifeAmt[osc]);
 }
 
@@ -554,7 +569,10 @@ void SynthVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSample
             const auto next = pending;
             hardReset();
             if (! next.armed)
+            {
+                clearCurrentNote();   // nothing to begin: the voice is free
                 return;
+            }
             beginNote (next.note, next.velocity, next.wheel, next.channel);
             if (! isVoiceActive())
                 return;
@@ -651,6 +669,11 @@ void SynthVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSample
         // Life: the tables' own shapes drift (readWave blends toward where each has got to).
         lifeSpread += ((ctx.lifeHeld ? 0.0f : lifeNoteOffset) - lifeSpread) * (1.0f - std::exp (-(float) n / (0.08f * fsr)));   // frozen tables: every note the same shape
         const float lifeEase = 1.0f - std::exp (-(float) n / (0.008f * fsr));
+        // Where this note's filter sits above its pitch, if it is a low-pass (types 0 and 1: 12 and 24 dB);
+        // anything else is taken as the whole band.
+        const int lifeFilterType = p.geti (P::filter_type);
+        const float lifeCutoff = p.get (P::filter_cutoff) * std::exp2 (envF * p.get (P::filter_env) + p.get (P::filter_keytrack) * (currentNote - 60.0f) / 12.0f);
+        const float lifeGainEase = 1.0f - std::exp (-(float) n / (0.03f * fsr));
         for (int o = 0; o < kNumOscs; ++o)
         {
             const float lifeWanted = ctx.lifeShapeAmt * (ctx.lifeRing[o].table != nullptr ? ctx.lifeRing[o].gain : 1.0f);
@@ -660,6 +683,19 @@ void SynthVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSample
             lifeSlot0[o] = juce::jmin (LifeRing::kSlots - 1, (int) onRing);
             lifeSlot1[o] = (lifeSlot0[o] + 1) % LifeRing::kSlots;
             lifeBlend[o] = onRing - (float) lifeSlot0[o];
+
+            float wantedGain = 1.0f;
+            const auto& ring = ctx.lifeRing[o];
+            if (ring.table != nullptr && lifeAmt[o] > 0.001f)
+            {
+                const float semis = o == 0 ? semisA : o == 1 ? semisB : (float) p.geti (P::oscC_coarse) + p.get (P::oscC_fine) / 100.0f;
+                const float morph = juce::jlimit (0.0f, 1.0f, p.get (o == 0 ? P::oscA_morph : o == 1 ? P::oscB_morph : P::oscC_morph));
+                const float hz = 440.0f * std::exp2 ((currentNote + semis - 69.0f) / 12.0f);
+                const float g0 = Tables::lifeLevel (ring.level[lifeSlot0[o]], ring.table->frames, morph, lifeFilterType, lifeCutoff / hz);
+                const float g1 = Tables::lifeLevel (ring.level[lifeSlot1[o]], ring.table->frames, morph, lifeFilterType, lifeCutoff / hz);
+                wantedGain = g0 + lifeBlend[o] * (g1 - g0);
+            }
+            lifeGain[o] = lifeAmtSnap ? wantedGain : lifeGain[o] + (wantedGain - lifeGain[o]) * lifeGainEase;
         }
         lifeAmtSnap = false;
 

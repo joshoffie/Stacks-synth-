@@ -1813,8 +1813,45 @@ static void testLife()
         CHECK (strongest < 0.45);
     }
 
+    // The knobs travel with the tables. Across 300 destinations of a journey that has left home, at level 5:
+    // the cutoff opens by up to about two octaves and never closes by more than half of one, the
+    // attack never grows past 1.8 times the preset's, and every knob stays in range. At home, or at level 1,
+    // they hardly go anywhere; told nothing of a journey, they only wander.
+    {
+        auto reach = [&] (int level, double travelled, float& lowest, float& highest, float& longestAttack, bool& ok)
+        {
+            Life traveller (31);
+            traveller.prepare (48000.0);
+            lowest = 1e9f; highest = 0.0f; longestAttack = 0.0f; ok = true;
+            for (int block = 0; block < 60000; ++block)   // 6000 seconds of journey in steps of a tenth of a second
+            {
+                p = base;
+                traveller.setJourney (true, 5000.0 + 0.1 * block, travelled);
+                traveller.apply (p, level, 512);
+                lowest = juce::jmin (lowest, p.get (P::filter_cutoff)); highest = juce::jmax (highest, p.get (P::filter_cutoff));
+                longestAttack = juce::jmax (longestAttack, p.get (P::aenv_attack));
+                for (int i = 0; i < kNumParams; ++i) { const auto& r = paramRange (i); ok = ok && p.v[i] >= r.start - 1.0e-4f && p.v[i] <= r.end + 1.0e-4f; }
+            }
+        };
+        SynthParams dark = base;
+        dark.v[(int) P::filter_cutoff] = 1200.0f; dark.v[(int) P::aenv_attack] = 0.5f;
+        const SynthParams keep = base;
+        base = dark;
+        float lo5 = 0.0f, hi5 = 0.0f, at5 = 0.0f, loHome = 0.0f, hiHome = 0.0f, atHome = 0.0f, lo1 = 0.0f, hi1 = 0.0f, at1 = 0.0f;
+        bool ok5 = true, okHome = true, ok1 = true;
+        reach (5, 200.0, lo5, hi5, at5, ok5);
+        reach (5, 0.0, loHome, hiHome, atHome, okHome);
+        reach (1, 200.0, lo1, hi1, at1, ok1);
+        base = keep;
+        std::printf ("  the knobs' journey (a sound with its cutoff at 1200 Hz and a half-second attack): at level 5, away from home, the cutoff goes between %.0f and %.0f Hz and the attack to %.2f s at most; at home %.0f to %.0f Hz; at level 1 %.0f to %.0f Hz\n", lo5, hi5, at5, loHome, hiHome, lo1, hi1);
+        CHECK (ok5 && okHome && ok1);
+        CHECK (std::log2 (hi5 / 1200.0f) > 1.0f && std::log2 (hi5 / 1200.0f) < 2.0f && std::log2 (1200.0f / lo5) < 0.55f);
+        CHECK (at5 < 0.9f);
+        CHECK (std::log2 (hiHome / loHome) < 0.85f && std::log2 (hi1 / lo1) < 0.5f);
+    }
+
     // Life reshapes the tables themselves. Off is the table exactly; each level reaches further; the
-    // drift runs at half speed at 1 and full speed at 5, playing stirs it up, and held it stands still.
+    // journey runs at half speed at 1 and full speed at 5, a little faster while it is played, and held it stands still.
     CHECK (Life::shapeAmount (0) == 0.0f && Life::shapeAmount (5) == 1.0f);
     for (int l = 1; l <= 5; ++l) CHECK (Life::shapeAmount (l) > Life::shapeAmount (l - 1));
     auto drifted = [&] (int level, bool notes, bool held, float& fastest)
@@ -1836,7 +1873,7 @@ static void testLife()
     const float idle1 = drifted (1, false, false, f1), idle5 = drifted (5, false, false, f5), played5 = drifted (5, true, false, fPlayed), held5 = drifted (5, true, true, fHeld);
     std::printf ("  the tables' drift in a minute: level 1 idle %.0f s, level 5 idle %.0f s, level 5 played %.0f s (at most %.1f times real speed); frozen %.0f s\n", idle1, idle5, played5, fPlayed, held5);
     CHECK (idle1 > 20.0f && idle1 < 40.0f && idle5 > 1.6f * idle1 && idle5 < 80.0f);
-    CHECK (played5 > idle5 * 1.5f && fPlayed < 8.0f);   // playing stirs it up
+    CHECK (played5 > idle5 * 1.2f && played5 < idle5 * 2.2f && fPlayed < 3.5f);   // playing stirs it up, a little: held or played, a new sound comes in about the same time
     CHECK (held5 == 0.0f);
 
     // The variants: as loud as the table, band-limited like it, a different shape, and none of it at amount 0.
@@ -1885,7 +1922,7 @@ static void testLifeShapes()
     const auto& sine = bank->ref (waveNames().indexOf ("Sine"));
     const auto& formant = bank->ref (waveNames().indexOf ("Formant"));
     const size_t span = (size_t) saw.frames * Tables::kLevels * Tables::kStride;
-    auto make = [&] (const TableRef& t, uint32_t key) { std::vector<float> v ((size_t) t.frames * Tables::kLevels * Tables::kStride); Tables::buildVariant (t.data, t.frames, key, v.data()); return v; };
+    auto make = [&] (const TableRef& t, uint32_t key, uint32_t home = 0xffffffffu) { std::vector<float> v ((size_t) t.frames * Tables::kLevels * Tables::kStride); Tables::buildVariant (t.data, t.frames, key, v.data(), nullptr, home); return v; };
     juce::dsp::FFT fft (11);
     // the harmonics of one cycle, as magnitudes (index = harmonic number)
     auto harmonics = [&] (const float* cycle) { std::vector<float> buf ((size_t) Tables::kSize * 2, 0.0f); std::copy (cycle, cycle + Tables::kSize, buf.begin()); fft.performFrequencyOnlyForwardTransform (buf.data()); return buf; };
@@ -1894,7 +1931,8 @@ static void testLifeShapes()
     auto apartRms = [] (const float* x, const float* y) { double sq = 0.0; for (int i = 0; i < Tables::kSize; ++i) sq += (double) (x[i] - y[i]) * (x[i] - y[i]); return std::sqrt (sq / Tables::kSize); };
 
     // A shape is a number. The first three are the ones every table is built with. Every other number is a
-    // keyframe of the table's drift: always the same wave for that number, with or without the maker's notes.
+    // keyframe of a journey (with the number it set out from): always the same wave for those two numbers,
+    // with or without the maker's notes, whichever keyframes were made before it.
     for (uint32_t v = 0; v < (uint32_t) Tables::kLifeVariants; ++v)
         CHECK (std::memcmp (make (saw, v).data(), saw.fixed + (size_t) v * span, span * sizeof (float)) == 0);
     CHECK (make (saw, 123456u) == make (saw, 123456u));
@@ -1904,123 +1942,155 @@ static void testLifeShapes()
         Tables::buildVariant (saw.data, saw.frames, 123456u, withNotes.data(), &kept);
         Tables::buildVariant (saw.data, saw.frames, 123456u, again.data(), &kept);
         CHECK (withNotes == make (saw, 123456u) && again == withNotes);
+        for (uint32_t key : { 123000u, 123119u, 123120u, 123121u, 123500u, 123240u })   // across destinations, forwards and back
+        {
+            Tables::buildVariant (saw.data, saw.frames, key, again.data(), &kept, 122900u);
+            CHECK (again == make (saw, key, 122900u));
+        }
+        CHECK (make (saw, 123500u, 122900u) != make (saw, 123500u, 123400u));   // the same moment, reached from another start, is nearer home
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
         for (uint32_t i = 0; i < 40; ++i) Tables::buildVariant (saw.data, saw.frames, 5000u + i, again.data(), &kept);
         std::printf ("  making one keyframe of a built-in table takes %.2f ms on the maker's thread (%.0f KB, written over the one before last)\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 40.0, (double) (span * sizeof (float)) / 1024.0);
     }
 
-    // What a keyframe is: as loud as the table where it is heard, the note still under it, band-limited like
-    // the table, and not the table.
+    // What a keyframe is, anywhere on a journey: as loud as the table over the whole band, its three lowest
+    // harmonics still carrying most of what they carry in the table, band-limited like the table; and it
+    // comes with the gain that makes it as loud as the table through a low-pass that lets only so many
+    // harmonics by, so a note behind a closed filter stays as loud as it was.
+    auto lowShare = [&] (const float* cycle) { const auto h = harmonics (cycle); double low = 0.0, all = 0.0; for (int k = 1; k < 1024; ++k) { const double e = (double) h[(size_t) k] * h[(size_t) k]; all += e; if (k <= 3) low += e; } return low / (all + 1.0e-30); };
+    auto energyThrough = [&] (const float* cycle, int slope, float cutoff) { const auto h = harmonics (cycle); double e = 0.0; for (int k = 1; k < 1024; ++k) e += (double) Tables::lifeResponse (slope, (float) k / cutoff) * h[(size_t) k] * h[(size_t) k]; return e; };
     {
         juce::Random r (99);
-        double worstHeard = 0.0, worstWhole = 0.0, lowestFundamental = 0.0, highestFundamental = 0.0, leastDifferent = 1e9, worstBand = -200.0;
-        auto heardLevel = [&] (const float* cycle) { const auto h = harmonics (cycle); double e = 0.0; for (int k = 1; k < 1024; ++k) e += (double) h[(size_t) k] * h[(size_t) k] / (1.0 + (k / 6.0) * (k / 6.0)); return std::sqrt (e); };
-        int n = 0;
+        double worstWhole = 0.0, leastBody = 1e9, worstBand = -200.0, lowestFundamental = 0.0, worstThroughFilter = 0.0, worstBetween = 0.0, mostCorrection = 0.0;
+        int n = 0, limited = 0, looked = 0;
         for (const auto* table : { &saw, &sine, &formant })
             for (int trial = 0; trial < 60; ++trial)
             {
-                const uint32_t key = 4096u + (uint32_t) r.nextInt (0x3fff0000);
-                const auto shape = make (*table, key);
+                const uint32_t home = 4096u + (uint32_t) r.nextInt (0x3fff0000), key = home + (uint32_t) r.nextInt (2400);   // up to 400 seconds out
+                std::vector<float> shape ((size_t) table->frames * Tables::kLevels * Tables::kStride), level ((size_t) table->frames * (size_t) Tables::kLifeComp);
+                Tables::buildVariant (table->data, table->frames, key, shape.data(), nullptr, home, level.data());
                 const int frame = trial % table->frames;
                 const float* base = table->data + (size_t) frame * Tables::kLevels * Tables::kStride;
                 const float* mine = frameOf (shape, frame);
                 worstWhole = std::max (worstWhole, std::abs (20.0 * std::log10 (frameRms (mine) / frameRms (base))));
-                worstHeard = std::max (worstHeard, std::abs (20.0 * std::log10 (heardLevel (mine) / heardLevel (base))));
-                const auto hb = harmonics (base), hm = harmonics (mine);
-                if (hb[1] > 0.03 * frameRms (base) * Tables::kSize)   // where the table has a fundamental to speak of (a formant swept high has none)
+                if (lowShare (base) > 0.05)   // where the table has a bottom to speak of (a formant swept high has none)
                 {
-                    const double fundamental = 20.0 * std::log10 ((hm[1] + 1.0e-9) / (hb[1] + 1.0e-9));
-                    lowestFundamental = std::min (lowestFundamental, fundamental); highestFundamental = std::max (highestFundamental, fundamental); ++n;
+                    leastBody = std::min (leastBody, lowShare (mine) / lowShare (base)); ++n;
+                    const auto hb = harmonics (base), hm = harmonics (mine);
+                    if (hb[1] > 0.03 * frameRms (base) * Tables::kSize) lowestFundamental = std::min (lowestFundamental, 20.0 * std::log10 ((hm[1] + 1.0e-9) / (hb[1] + 1.0e-9)));
+                    const float morph = table->frames > 1 ? (float) frame / (float) (table->frames - 1) : 0.0f;
+                    for (int slope : { 0, 1 })
+                        for (float cutoff : { 1.0f, 2.0f, 2.83f, 4.0f, 8.0f, 16.0f, 3.3f, 6.0f })   // in harmonics above the note; the last two lie between the table's own points
+                        {
+                            const float gain = Tables::lifeLevel (level.data(), table->frames, morph, slope, cutoff);
+                            ++looked;
+                            mostCorrection = std::max (mostCorrection, std::abs (20.0 * std::log10 ((double) gain)));
+                            if (gain > 3.9f || gain < 0.26f) { ++limited; continue; }
+                            const double off = std::abs (10.0 * std::log10 ((double) gain * gain * energyThrough (mine, slope, cutoff) / energyThrough (base, slope, cutoff)));
+                            (cutoff == 3.3f || cutoff == 6.0f ? worstBetween : worstThroughFilter) = std::max (cutoff == 3.3f || cutoff == 6.0f ? worstBetween : worstThroughFilter, off);
+                        }
+                    CHECK (Tables::lifeLevel (level.data(), table->frames, morph, 1, 500.0f) == 1.0f);   // wide open: as it is
+                    CHECK (Tables::lifeLevel (level.data(), table->frames, morph, 4, 2.0f) == 1.0f);     // not a low-pass: as it is
                 }
-                leastDifferent = std::min (leastDifferent, apartRms (mine, base) / frameRms (base));
-                const auto h7 = harmonics (mine + 7 * Tables::kStride);   // level 7 holds eight harmonics, wherever the drift is
+                const auto h7 = harmonics (mine + 7 * Tables::kStride);   // level 7 holds eight harmonics, wherever the journey is
                 float peak = 1.0e-9f, above = 0.0f;
                 for (int k = 1; k <= 8; ++k) peak = std::max (peak, h7[(size_t) k]);
                 for (int k = 9; k < 1024; ++k) above = std::max (above, h7[(size_t) k]);
                 worstBand = std::max (worstBand, 20.0 * std::log10 (above / peak + 1.0e-12));
             }
-        std::printf ("  180 keyframes of Saw, Sine and Formant: as loud as the table where it is heard within %.2f dB (within %.1f dB over the whole band), the fundamental %+.1f .. %+.1f dB (%d frames), nearest to the table %.2f of its size, above the band %.0f dB\n",
-                     worstHeard, worstWhole, lowestFundamental, highestFundamental, n, leastDifferent, worstBand);
-        CHECK (worstHeard < 3.1 && worstWhole < 3.1);
-        CHECK (lowestFundamental > -5.0 && highestFundamental < 5.0);   // the body stays
-        CHECK (leastDifferent > 0.05);
+        std::printf ("  180 keyframes of Saw, Sine and Formant, anywhere in the first 400 seconds of a journey: as loud as the table within %.2f dB over the whole band; through a 12 or 24 dB low-pass 1 to 16 harmonics above the note, within %.2f dB of the table once its gain is applied (%.2f between the table's points; up to %.1f dB of gain, held at its 12 dB limit in %d of %d); the three lowest harmonics keep at least %.2f of their share, the fundamental at most %.0f dB down, above the band %.0f dB\n",
+                     worstWhole, worstThroughFilter, worstBetween, mostCorrection, limited, looked, leastBody, -lowestFundamental, worstBand);
+        CHECK (worstWhole < 0.1);
+        CHECK (worstThroughFilter < 0.1 && worstBetween < 1.5 && limited * 50 < looked);   // and the gain it takes is hardly ever at its limit
+        CHECK (leastBody > 0.49);          // the body stays: the three lowest harmonics keep at least half their share of the energy
+        CHECK (lowestFundamental > -6.5);  // and the fundamental at least a quarter of its own
         CHECK (worstBand < -60.0);
+        juce::ignoreUnused (n);
     }
 
-    // The drift. Neighbouring keyframes are a small step apart (so the blend between them is the drift, as
-    // loud as either), it keeps going somewhere new, the harmonics do not move together, and a table with
-    // nothing above its fundamental grows harmonics that come and go.
+    // Peaks. A wave with the same loudness and taller peaks is squashed harder by anything that saturates
+    // (the ladder filter, Warmth), so a travelling table's peaks stay near its table's.
     {
-        const uint32_t from = 70000u;
-        const int count = 600;   // a hundred seconds of drift
-        std::vector<std::vector<float>> gains ((size_t) count);   // harmonics 1..10 of frame 5, dB against the table
+        juce::Random r (7);
+        auto crest = [&] (const float* cycle) { float peak = 0.0f; for (int i = 0; i < Tables::kSize; ++i) peak = std::max (peak, std::abs (cycle[i])); return (double) peak / frameRms (cycle); };
+        for (const auto* table : { &saw, &sine })
+        {
+            double mean = 0.0, most = 0.0; const int trials = 60;
+            for (int trial = 0; trial < trials; ++trial)
+            {
+                const uint32_t home = 4096u + (uint32_t) r.nextInt (0x3fff0000), key = home + 600u + (uint32_t) r.nextInt (1800);   // away from home
+                const auto shape = make (*table, key, home);
+                const double c = crest (frameOf (shape, 2));
+                mean += c / trials; most = std::max (most, c);
+            }
+            std::printf ("  peak against loudness: %s frame 2 is %.2f; its keyframes away from home %.2f on average, %.2f at most\n", table == &saw ? "Saw" : "Sine", crest (table->data + (size_t) 2 * Tables::kLevels * Tables::kStride), mean, most);
+            CHECK (mean < 2.4 && most < 3.5);
+        }
+    }
+
+    // The journey. It sets out as the table itself, stirring; it passes through one invented timbre after
+    // another, a new one every twenty seconds; after a minute and a half nothing of the table is left.
+    // Neighbouring keyframes are a small step apart all the way (so the blend between them is the journey,
+    // as loud as either), and the timbres it arrives at are not like each other.
+    {
+        const uint32_t home = 70000u;
         const float* base = saw.data + (size_t) 5 * Tables::kLevels * Tables::kStride;
         const auto hb = harmonics (base);
-        std::vector<float> last, first;
+        // how far a wave is from another: the first sixteen harmonics, each against the loudest, the mean difference in dB
+        auto profile = [&] (const float* cycle) { const auto h = harmonics (cycle); float top = 1.0e-9f; for (int k = 1; k <= 16; ++k) top = std::max (top, h[(size_t) k]); std::vector<float> v; for (int k = 1; k <= 16; ++k) v.push_back (std::max (-50.0f, 20.0f * std::log10 (h[(size_t) k] / top + 1.0e-9f))); return v; };
+        auto between = [] (const std::vector<float>& x, const std::vector<float>& y) { float d = 0.0f; for (size_t i = 0; i < x.size(); ++i) d += std::abs (x[i] - y[i]) / (float) x.size(); return d; };
+        const auto own = profile (base);
+        std::vector<float> last;
         double biggestStep = 0.0, meanStep = 0.0, worstBlend = 0.0;
-        std::vector<std::vector<float>> every60;
+        const int count = 1320;   // 220 seconds
+        std::vector<float> fromTable;
+        std::vector<std::vector<float>> arrived;   // the timbre at the end of each twenty seconds
         for (int i = 0; i < count; ++i)
         {
-            const auto shape = make (saw, from + (uint32_t) i);
+            const auto shape = make (saw, home + (uint32_t) i, home);
             const float* mine = frameOf (shape, 5);
-            const auto hm = harmonics (mine);
-            for (int k = 1; k <= 10; ++k) gains[(size_t) i].push_back (20.0f * std::log10 ((hm[(size_t) k] + 1.0e-9f) / (hb[(size_t) k] + 1.0e-9f)));
             std::vector<float> cycle (mine, mine + Tables::kSize);
             if (! last.empty())
             {
                 const double step = apartRms (cycle.data(), last.data()) / frameRms (base);
                 biggestStep = std::max (biggestStep, step); meanStep += step / (count - 1);
-                std::vector<float> between ((size_t) Tables::kSize);
-                for (int j = 0; j < Tables::kSize; ++j) between[(size_t) j] = 0.5f * (cycle[(size_t) j] + last[(size_t) j]);
-                worstBlend = std::max (worstBlend, std::abs (20.0 * std::log10 (frameRms (between.data()) / (0.5 * (frameRms (cycle.data()) + frameRms (last.data()))))));
+                std::vector<float> mid ((size_t) Tables::kSize);
+                for (int j = 0; j < Tables::kSize; ++j) mid[(size_t) j] = 0.5f * (cycle[(size_t) j] + last[(size_t) j]);
+                worstBlend = std::max (worstBlend, std::abs (20.0 * std::log10 (frameRms (mid.data()) / (0.5 * (frameRms (cycle.data()) + frameRms (last.data()))))));
             }
-            if (i % 60 == 0) every60.push_back (cycle);
+            fromTable.push_back (between (profile (mine), own));
+            const double moment = (double) (home + (uint32_t) i) / 6.0;
+            if (std::fmod (moment, Tables::kJourneySegment) > Tables::kJourneySegment - 0.2 && (double) i / 6.0 > Tables::kJourneyAway) arrived.push_back (profile (mine));
             last = cycle;
         }
-        double nearestFar = 1e9;
-        for (size_t x = 0; x < every60.size(); ++x)
-            for (size_t y = x + 1; y < every60.size(); ++y)
-                nearestFar = std::min (nearestFar, apartRms (every60[x].data(), every60[y].data()) / frameRms (base));
-        // how alike two harmonics' paths are: 1 would be moving together
-        auto likeness = [&] (int ka, int kb)
-        {
-            double ma = 0.0, mb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0;
-            for (const auto& g : gains) { ma += g[(size_t) ka - 1]; mb += g[(size_t) kb - 1]; }
-            ma /= count; mb /= count;
-            for (const auto& g : gains) { const double x = g[(size_t) ka - 1] - ma, y = g[(size_t) kb - 1] - mb; saa += x * x; sbb += y * y; sab += x * y; }
-            return sab / std::sqrt (saa * sbb + 1.0e-12);
-        };
-        double alike = 0.0; int pairs = 0;
-        for (int ka = 2; ka <= 10; ++ka) for (int kb = ka + 1; kb <= 10; ++kb) { alike += std::abs (likeness (ka, kb)); ++pairs; }
-        alike /= pairs;
-        float widest = 0.0f, narrowest = 1e9f, fundamentalRange = 0.0f;
-        for (int k = 1; k <= 10; ++k)
-        {
-            float lo = 1e9f, hi = -1e9f;
-            for (const auto& g : gains) { lo = std::min (lo, g[(size_t) k - 1]); hi = std::max (hi, g[(size_t) k - 1]); }
-            if (k == 1) fundamentalRange = hi - lo;
-            else { widest = std::max (widest, hi - lo); narrowest = std::min (narrowest, hi - lo); }
-        }
-        std::printf ("  a hundred seconds of a saw's drift: a keyframe is %.3f of the wave from the last (at most %.3f), the blend between two within %.2f dB of them; ten seconds apart no two are nearer than %.2f; harmonics 2 to 10 each range over %.0f to %.0f dB (the fundamental %.1f), and move alike by %.2f (1 = together)\n",
-                     meanStep, biggestStep, worstBlend, nearestFar, narrowest, widest, fundamentalRange, alike);
-        CHECK (biggestStep < 0.25 && meanStep < 0.12);       // a small step
-        CHECK (worstBlend < 0.3);                            // halfway between two keyframes is as loud as they are: no dip to pass through
-        CHECK (nearestFar > 3.0 * meanStep);                 // it goes somewhere, and not back
-        CHECK (narrowest > 6.0f && fundamentalRange < 8.0f); // every harmonic really moves; the note holds
-        CHECK (alike < 0.45);                                // each on its own
+        auto meanOver = [&] (int from, int to) { double m = 0.0; for (int i = from; i < to; ++i) m += fromTable[(size_t) i] / (to - from); return m; };
+        double leastApart = 1e9, meanApart = 0.0; int pairs = 0;
+        for (size_t x = 0; x + 1 < arrived.size(); ++x) { const double d = between (arrived[x], arrived[x + 1]); leastApart = std::min (leastApart, d); meanApart += d; ++pairs; }
+        meanApart /= juce::jmax (1, pairs);
+        std::printf ("  a saw's journey over 220 seconds: %.1f dB a harmonic from the table in its first five seconds, %.1f after half a minute, %.1f from a minute and a half on; the %d timbres it arrives at after that are %.1f dB a harmonic from one another (%.1f at least); a keyframe is %.3f of the wave from the last (at most %.3f), the blend between two within %.2f dB of them\n",
+                     meanOver (0, 30), meanOver (150, 210), meanOver (540, count), (int) arrived.size(), meanApart, leastApart, meanStep, biggestStep, worstBlend);
+        juce::ignoreUnused (hb);
+        CHECK (meanOver (0, 30) < 5.0 && fromTable[0] < 3.5f);    // it sets out as the table, stirring
+        CHECK (meanOver (150, 210) > meanOver (0, 30) + 2.0);     // half a minute on it is already somewhere else
+        CHECK (meanOver (540, count) > 9.0);                     // and then nowhere near
+        CHECK (arrived.size() >= 5 && meanApart > 8.0 && leastApart > 3.0);   // one new sound after another
+        CHECK (biggestStep < 0.25 && meanStep < 0.12);           // a small step, always
+        CHECK (worstBlend < 0.3);                                // halfway between two keyframes is as loud as they are: no dip to pass through
 
-        float most = -200.0f, least = 0.0f;
-        const float* pure = sine.data;   // frame 0: a sine
-        for (int i = 0; i < 300; i += 3)
+        // a pure sine sets out with a few harmonics coming and going, and arrives at timbres with harmonics of their own
+        float nearHome = -200.0f, farMost = -200.0f, farLeast = 0.0f;
+        for (int i = 0; i < 1200; i += 6)
         {
-            const auto shape = make (sine, from + (uint32_t) i);
+            const auto shape = make (sine, home + (uint32_t) i, home);
             const auto h = harmonics (frameOf (shape, 0));
-            const float second = 20.0f * std::log10 ((h[2] + 1.0e-9f) / (h[1] + 1.0e-9f));
-            most = std::max (most, second); least = std::min (least, second);
+            float others = 0.0f;
+            for (int k = 2; k <= 16; ++k) others += h[(size_t) k] * h[(size_t) k];
+            const float db = 10.0f * std::log10 (others / (h[1] * h[1] + 1.0e-12f) + 1.0e-12f);
+            if (i < 60) nearHome = std::max (nearHome, db);
+            if (i >= 540) { farMost = std::max (farMost, db); farLeast = std::min (farLeast, db); }
         }
-        const auto hp = harmonics (pure);
-        std::printf ("  a pure sine (second harmonic %.0f dB) drifting for fifty seconds: its second harmonic comes and goes between %.0f and %.0f dB\n", 20.0f * std::log10 ((hp[2] + 1.0e-9f) / (hp[1] + 1.0e-9f)), least, most);
-        CHECK (most > -20.0f && least < -30.0f);
+        std::printf ("  a pure sine on the same journey: everything above its fundamental is at most %.0f dB against it in the first ten seconds, and between %.0f and %+.0f dB once it is away\n", nearHome, farLeast, farMost);
+        CHECK (nearHome < -8.0f && nearHome > -45.0f && farMost > -3.0f && farMost < 5.0f);   // away, its harmonics can outweigh the fundamental, by 5 dB at most
     }
 
     // The ring. The maker runs between blocks here (in the plug-in it is a thread). Played as fast as Life
@@ -2084,9 +2154,11 @@ static void testLifeShapes()
 
         if (serveEvery == 1)
         {
-            // Another table: its drift starts again from the table itself, and lets the old shapes go.
+            // Another table: a new journey, setting out somewhere it has not set out before, from the table
+            // itself; the old shapes are let go.
+            const uint32_t firstHome = shapes.homeKey (0);
             shapes.tick (0, &sine, 20.0f * blockSeconds, blockSeconds, nullptr, ring);
-            CHECK (ring.table == &sine && ring.gain == 0.0f);
+            CHECK (ring.table == &sine && ring.gain == 0.0f && shapes.homeKey (0) != firstHome);
             bool own = true;
             for (int i = 0; i < LifeShapes::kRing; ++i) own = own && ring.slot[i] == sine.data;
             CHECK (own);
@@ -2119,8 +2191,8 @@ static void testLifeShapes()
             shapes.heartbeat (now()); shapes.serve();
         }
         const int slot = (int) pos;
-        const LifeShapes::Hold hold { shapes.ideaShown (0, slot), pos - (float) slot };
-        CHECK (hold.key != LifeShapes::kNone && hold.key > shapes.homeKey (0) + 100u);
+        const LifeShapes::Hold hold { shapes.ideaShown (0, slot), pos - (float) slot, shapes.homeKey (0) };
+        CHECK (hold.key != LifeShapes::kNone && hold.key > hold.home + 100u);
         const auto kept = ring;
         const float heldAt = shapes.tick (0, &saw, 9.0f * blockSeconds, blockSeconds, &hold, ring);
         CHECK (std::abs (heldAt - pos) < 1.0e-5f && ring.gain == 1.0f);
@@ -2136,13 +2208,14 @@ static void testLifeShapes()
         }
         CHECK (! moved && ! faded);
         CHECK (shapes.shapesAlive() <= aliveHeld + 1);
-        CHECK (std::memcmp (ring.slot[slot], make (saw, hold.key).data(), span * sizeof (float)) == 0);
+        CHECK (std::memcmp (ring.slot[slot], make (saw, hold.key, hold.home).data(), span * sizeof (float)) == 0);
+        CHECK (std::memcmp (ring.slot[slot], make (saw, hold.key).data(), span * sizeof (float)) != 0);   // not the wave a journey just setting out there would have
 
         LifeShapes fresh;
         fresh.seed (12345);
         LifeRing loaded;
         float at = fresh.tick (0, &saw, 0.0f, blockSeconds, &hold, loaded, false);
-        CHECK (std::abs (at - ((float) (hold.key % (uint32_t) LifeShapes::kRing) + hold.t)) < 1.0e-5f && loaded.gain == 0.0f);
+        CHECK (std::abs (at - ((float) (hold.key % (uint32_t) LifeShapes::kRing) + hold.t)) < 1.0e-5f && loaded.gain == 0.0f && fresh.homeKey (0) == hold.home);
         int blocksToReady = 0;
         for (int i = 0; i < 12 && loaded.gain < 1.0f; ++i) { fresh.heartbeat (now()); fresh.serve(); at = fresh.tick (0, &saw, 0.0f, blockSeconds, &hold, loaded, false); ++blocksToReady; }
         CHECK (loaded.gain == 1.0f && blocksToReady <= 4);   // nothing sounding: there as soon as its keyframes are
@@ -2155,11 +2228,12 @@ static void testLifeShapes()
         for (int i = 0; i < 6; ++i) { fresh.tick (0, &formant, 0.0f, blockSeconds, &hold, loaded, false); fresh.heartbeat (now()); fresh.serve(); }
         fresh.tick (0, &formant, 0.0f, blockSeconds, &hold, loaded, false);
         CHECK (loaded.table == &formant && loaded.gain == 1.0f);
-        CHECK (std::memcmp (loaded.slot[s0], make (formant, hold.key).data(), span * sizeof (float)) == 0);
-        CHECK (std::memcmp (loaded.slot[(s0 + 1) % LifeShapes::kRing], make (formant, hold.key + 1u).data(), span * sizeof (float)) == 0);
+        CHECK (std::memcmp (loaded.slot[s0], make (formant, hold.key, hold.home).data(), span * sizeof (float)) == 0);
+        CHECK (std::memcmp (loaded.slot[(s0 + 1) % LifeShapes::kRing], make (formant, hold.key + 1u, hold.home).data(), span * sizeof (float)) == 0);
+        CHECK (fresh.homeKey (0) == hold.home);
 
         // a hold somewhere else arrives while a note sounds: out first, then moved, then in
-        const LifeShapes::Hold elsewhere { hold.key + 5000u, 0.3f };
+        const LifeShapes::Hold elsewhere { hold.key + 5000u, 0.3f, hold.home + 77u };   // another journey altogether
         bool changedWhileHeard = false, arrived = false;
         int blocksOut = 0;
         LifeRing was = loaded;
@@ -2173,7 +2247,7 @@ static void testLifeShapes()
         }
         CHECK (arrived && ! changedWhileHeard && blocksOut >= 5 && blocksOut <= 12);   // 30 ms to ease out and 50 ms of nobody reading it
         CHECK (loaded.gain == 1.0f);
-        CHECK (std::memcmp (loaded.slot[(int) (elsewhere.key % (uint32_t) LifeShapes::kRing)], make (formant, elsewhere.key).data(), span * sizeof (float)) == 0);
+        CHECK (std::memcmp (loaded.slot[(int) (elsewhere.key % (uint32_t) LifeShapes::kRing)], make (formant, elsewhere.key, elsewhere.home).data(), span * sizeof (float)) == 0);
 
         // let go: the drift carries on from exactly there
         const double heldKey = keyAt (fresh, fresh.tick (0, &formant, 0.0f, blockSeconds, &elsewhere, loaded, true));
@@ -2262,14 +2336,15 @@ static void testLifeShapes()
         }
     }
 
-    // In the voices. With the drift running as fast as Life ever runs it, a held note keeps its level, its
-    // harmonics move, and no arriving keyframe is ever a click. Frozen, every note is the same wave.
+    // In the voices. With the journey running as fast as Life ever runs it (twenty seconds of it in six),
+    // a held note keeps its level, its harmonics move, and no arriving keyframe is ever a click. Frozen,
+    // every note is the same wave.
     for (auto* table : { "Saw", "Formant" })
     {
         float levelDb = 0.0f, swing = 0.0f; int made = 0;
         const float extraJump = lifeJumpRatio (table, levelDb, swing, &made, 20.0f);
         std::printf ("  living %-8s level %+.1f dB against the plain note, harmonics move %.1f dB every half second, %d keyframes heard, extra jump %.3f of the peak\n", table, levelDb, swing, made, extraJump);
-        CHECK (std::abs (levelDb) < 2.0f && swing > 1.5f && extraJump < 0.1f && made >= 80);
+        CHECK (std::abs (levelDb) < 4.0f && swing > 1.5f && extraJump < 0.1f && made >= 80);
     }
     const float apart = lifeNoteDifferenceDb (false), together = lifeNoteDifferenceDb (true);
     std::printf ("  six notes in a row at full Life (a table's own three): their harmonics differ by up to %.1f dB free, %.2f dB frozen\n", apart, together);

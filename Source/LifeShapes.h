@@ -11,19 +11,21 @@
 namespace stacks
 {
 
-// Life's supply of shapes. While an oscillator plays, its table drifts: every
-// harmonic on its own slow path (Tables::buildVariant, the walk). A background
-// thread makes the drift's next keyframes one after another, and the audio
-// thread carries them on a ring of four: the voices read between the two the
-// position sits between, and each new keyframe goes into the slot behind them.
-// Keyframes are a small step apart, so the blend between them is the drift
-// itself, the position never runs into a keyframe that has not arrived (it
-// waits), and nothing is swapped while it can be heard.
+// Life's supply of shapes. While an oscillator plays, its table travels: from
+// its own wave through one invented timbre after another (Tables::buildVariant,
+// the journey). A background thread makes the journey's next keyframes one
+// after another, and the audio thread carries them on a ring of four: the
+// voices read between the two the position sits between, and each new keyframe
+// goes into the slot behind them. Keyframes are a small step apart, so the
+// blend between them is the journey itself, the position never runs into a
+// keyframe that has not arrived (it waits), and nothing is swapped while it can
+// be heard. Every time a table starts (Life switched on, another sound, another
+// wave) it sets out from somewhere new, so no two journeys are the same.
 //
-// A keyframe is only a number, so where a table has drifted to can be written
-// down: a hold (Freeze) names a keyframe and how far past it, the ring sits
-// exactly there for whatever table the oscillator plays, and a hold saved with
-// a patch comes back as the same wave.
+// A place on a journey is two numbers (where it set out from, the keyframe it
+// has reached) and how far past that keyframe, so it can be written down: a
+// hold (Freeze) names them, the ring sits exactly there for whatever table the
+// oscillator plays, and a hold saved with a patch comes back as the same wave.
 class LifeShapes : private juce::Thread
 {
 public:
@@ -36,13 +38,15 @@ public:
     struct Shape
     {
         uint32_t idea = 0;         // the keyframe's number
+        uint32_t home = 0;         // the keyframe its journey set out from
         const TableRef* table = nullptr;
         uint32_t serial = 0;
         int frames = 0;
         std::vector<float> data;   // [frame][level][kStride]
+        std::vector<float> level;  // [frame][Tables::kLifeComp]: see Tables::lifeLevel
     };
 
-    struct Hold { uint32_t key = kFirstKey; float t = 0.0f; };   // sit `t` of the way from keyframe `key` to the next
+    struct Hold { uint32_t key = kFirstKey; float t = 0.0f; uint32_t home = kNone; };   // sit `t` of the way from keyframe `key` to the next, on the journey that set out from `home` (none: from `key` itself)
 
     LifeShapes();
     ~LifeShapes() override;
@@ -63,10 +67,13 @@ public:
     // nobody to hear it arrive, and the first note should get all of it.
     float tick (int osc, const TableRef* table, float advance, float seconds, const Hold* hold, LifeRing& out, bool sounding = true) noexcept;
     void heartbeat (juce::uint32 nowMs) noexcept       { lastTick.store (nowMs, std::memory_order_release); }
+    // Where an oscillator's journey is, in seconds of drift: the moment it has reached, and how long it has
+    // travelled since it set out. False while it has no table or has not set out.
+    bool journey (int osc, double& moment, double& travelled) const noexcept;
 
     // ---- any thread ------------------------------------------------------
     uint32_t ideaShown (int osc, int slot) const noexcept;   // the keyframe a slot of the ring holds now (kNone: nothing yet)
-    uint32_t homeKey (int osc) const noexcept;               // where this oscillator's drift starts when it has a table to drift
+    uint32_t homeKey (int osc) const noexcept;               // where this oscillator's journey set out from (or will, when it has a table)
     float gainShown (int osc) const noexcept;                // how far in its ring is, 0..1
 
     // ---- message thread: what a wave display draws -------------------------
@@ -95,11 +102,13 @@ private:
         const Shape* held[kRing] {};          // slot i carries keyframe key[i] (always i more than a multiple of kRing), or nothing
         uint32_t key[kRing] {};
         double pos = 0.0;                     // keyframe number and how far past it
+        uint32_t homeNow = kFirstKey;         // the journey the ring's keyframes belong to
+        uint32_t dice = 1;                    // where the next journey sets out from is drawn from this
         bool placed = false;                  // pos means something for this table
         float gain = 0.0f, quiet = 1.0f;
         // shared
         std::atomic<const TableRef*> wanted { nullptr };   // the table to make shapes of
-        std::atomic<uint32_t> need { kNone };              // the next keyframe the ring is missing
+        std::atomic<juce::uint64> want { kNone };          // the next keyframe the ring is missing (low half; kNone: nothing) and the journey it is on (high half)
         std::atomic<uint32_t> home { kFirstKey };
         std::atomic<const Shape*> ready { nullptr };       // the maker's latest, until the audio thread takes it
         std::atomic<uint32_t> shownIdea[kRing];
@@ -118,6 +127,7 @@ private:
     void empty (Osc&, int slot) noexcept;
     bool has (const Osc& s, uint32_t k) const noexcept   { return s.held[k % (uint32_t) kRing] != nullptr && s.key[k % (uint32_t) kRing] == k; }
     bool covered (const Osc&, double at) const noexcept;   // every keyframe a voice at `at` could read is on the ring
+    static uint32_t roll (Osc&) noexcept;                  // a new place to set out from
 
     Osc oscs[kNumOscs];
     std::atomic<juce::uint32> lastTick { 0 };

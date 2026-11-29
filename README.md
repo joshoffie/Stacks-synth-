@@ -168,41 +168,62 @@ the envelope class, connections, LFO shapes, effects on and their modes, the
 chain order, the arpeggiator, the sampler) sets targets per mode, and a child
 that lands too close is repaired with directed idea moves, not noise.
 
-**Life** (Off, 1 to 5; on Home and in the header) makes a sound move as it
-plays, and nearly all of that movement is inside the wavetable. Each
-oscillator's table drifts: every harmonic has its own slow rise and fall and
-its own quicker flutter, its phase turns, two formants wander up and down the
-series and come and go, the even harmonics breathe against the odd ones, and
-where a table has little above its fundamental (a sine, a soft saw) new
-harmonics appear and fade. No two harmonics move together and nothing comes
-back round, so it is never a sweep from one shape to another. The fundamental
-stays within 4 dB of its share and the wave stays as loud as the table where
-it is heard (the low harmonics, which are what a closed filter passes).
+**Life** (Off, 1 to 5; on Home and in the header) is a way of finding new
+sounds: while you play, the sound travels away from the preset, and **Freeze**
+keeps wherever it has got to.
 
-A background thread makes the drift's next keyframes one after another (six a
-second of drift for a built-in table, 0.3 ms each) and the audio thread
-carries them on a ring of four: voices read between the two the position is
-between, each new keyframe goes into the slot behind them, and the position
-waits rather than run into one that has not arrived. The drift runs at half
-speed at level 1 and blends 15% of the way; at 5 it runs at full speed and
-goes all the way. Every note stirs it up for a moment, so playing moves it
-more than holding, and it stands still while nothing sounds. The Shape
-displays draw the living wave. Around that, eighteen knobs wander a little as
-an offset layer, on noise that never repeats: never far enough to be heard as
-a sweep or a fade (the cutoff stays within about a third of an octave, an
-attack within a few tens of percent). Off is the preset exactly. It saves with
-the preset.
+Most of the travelling is inside the wavetables. Each oscillator's table sets
+out as its own wave and passes through one invented timbre after another, a new
+one every twenty seconds of journey (twelve crossing over, each harmonic when it
+likes, then eight arrived): a bright series, a soft one with two harmonics
+standing out, a hollow pulse, a vowel, an organ registration, a bell, a cluster
+of harmonics, a comb, each with a Morph axis of its own, never the same kind
+twice running. The table's own wave is left behind as it goes: a third gone
+after fifteen seconds, three quarters after forty-five, nothing left after a
+minute and a half. Every journey sets out from somewhere new (Life switched on,
+another sound, another wave), so no two are the same. On top of that every
+harmonic still stirs a little where it is.
+
+What keeps it playable: every wave on the way is as loud as the table over the
+whole band; its three lowest harmonics keep at least half the share of the
+energy the table gives them and the fundamental a quarter of its share, so the
+note and its body stay; its phases spread its energy over the cycle, so it has
+no tall peaks for a saturator to squash; and each note is corrected for what its
+own low-pass lets through (`Tables::lifeLevel`). The knobs travel with the
+tables: each destination is also a setting of the eighteen knobs Life moves (the
+cutoff opened by up to an octave and a half and hardly ever closed, resonance,
+the Morphs, width, a little of the effects), reached while the table crosses
+over. Level 1 goes 15% of the way to wherever the journey is and runs it at half
+speed; 5 goes all the way. It runs only while something sounds.
+
+A background thread makes the journey's keyframes one after another (six a
+second, a third of a millisecond each) and the audio thread carries them on a
+ring of four: voices read between the two the position is between, each new one
+goes into the slot behind them, and the position waits rather than run into one
+that has not arrived. Off is the preset exactly. Switching Life off and on
+starts a new journey from the preset.
 
 **Freeze** (beside Life) holds everything Life is doing: where each table has
-drifted to and where every knob it moves had wandered. Nothing moves until it
-is clicked again, and every note reads the same wave. A place in the drift is
-only a number, so the hold is a few numbers kept with the project and the
-patch; loaded another day, in another copy, it is the same wave sample for
-sample. Let go, the drift carries on from there.
-(`Source/LifeShapes.h`, the walk in `Source/Wavetable.cpp`; `StacksTests`
-"life" and "life shapes"; `StacksUiKit --freeze-check` runs it in the real
-plug-in, `--life-probe` and `--life-harmonics` play any patch file with Life
-on and print how loud it stays and where each harmonic goes.)
+got to and where every knob had travelled. Nothing moves until it is clicked
+again, and every note reads the same wave. A place on a journey is a few
+numbers, kept with the project and the patch; loaded another day, in another
+copy, it is the same wave sample for sample. Let go, the journey carries on
+from there.
+(`Source/LifeShapes.h`, the journey in `Source/Wavetable.cpp`, the knobs in
+`Source/Life.cpp`; `StacksTests` "life" and "life shapes"; `StacksUiKit
+--freeze-check` runs it in the real plug-in, `--life-probe` and
+`--life-harmonics` play any patch file with Life on and print how loud it stays
+and where each harmonic goes.)
+
+**The keys** on screen are drawn from what the audio engine holds, not from what
+was asked of it: every source of notes (the host, a MIDI keyboard, the mouse, the
+computer keyboard) joins one stream on the audio thread, in order and never
+dropped, and a key is down on screen exactly when the engine has it down. No
+note goes on sounding once its key is up (a voice left without one is let go at
+the end of the block), and keys that are down keep sounding when a new sound is
+picked or the arpeggiator is switched on or off under them. Z and X let go of
+what the computer keys hold before moving the octave. (`StacksUiKit
+--keys-check`.)
 
 ## The AI Lab
 

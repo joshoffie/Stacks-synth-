@@ -34,6 +34,7 @@ struct LifeRing
     static constexpr int kSlots = 4;
     const TableRef* table = nullptr;   // the table these shapes are of; a voice reading any other table uses that table's own three
     const float* slot[kSlots] {};      // each [frame][level][kStride]; a slot with nothing made yet is the table itself
+    const float* level[kSlots] {};     // each [frame][Tables::kLifeComp]: the gain that makes that shape as loud as the table through a low-pass (Tables::lifeLevel; null: 1)
     float gain = 0.0f;                 // how far in the ring is: 0 while its first shapes are being made, eased to 1
 };
 
@@ -60,15 +61,59 @@ struct Tables
     static void buildLife (const float* base, int frames, std::vector<float>& life);
 
     // One relative of a table. Numbers 0 .. kLifeVariants-1 are the three every
-    // table is built with. Any other number is a keyframe of the walk: where the
-    // table's harmonics have drifted to at walk time `idea * walkStep (frames)`,
-    // each harmonic on its own slow path, the same for that number on any day
-    // (LifeShapes makes them one after another while you play). Neighbouring
-    // keyframes are a small step apart, so a blend between them is the drift.
+    // table is built with. Any other number is a keyframe of the table's journey:
+    // the wave at drift time `idea * walkStep (frames)`, having set out from
+    // keyframe `home` (none given: just setting out). The journey passes through
+    // one invented timbre after another and leaves the table's own wave further
+    // behind the longer it has travelled, every harmonic crossing over when it
+    // likes and stirring a little where it is. The same two numbers are the same
+    // wave on any day (LifeShapes makes the keyframes one after another while you
+    // play). Neighbouring keyframes are a small step apart, so a blend between
+    // them is the journey itself.
     // dst holds frames * kLevels * kStride floats, laid out [frame][level][kStride].
-    struct WalkSource { const float* base = nullptr; int frames = 0; std::vector<float> spectra; };   // a table's harmonics, kept between keyframes by whoever makes many of them
-    static void buildVariant (const float* base, int frames, uint32_t idea, float* dst, WalkSource* kept = nullptr);
-    static double walkStep (int frames) noexcept;   // seconds of the walk from one keyframe to the next
+    struct WalkSource   // what whoever makes many keyframes of one table keeps between them
+    {
+        const float* base = nullptr; int frames = 0;
+        std::vector<float> spectra;          // the table's harmonics
+        uint32_t segment = 0xffffffffu;      // which two destinations `from` and `to` are
+        std::vector<float> from, to;         // [frame][harmonic] as (re, im)
+    };
+    static void buildVariant (const float* base, int frames, uint32_t idea, float* dst, WalkSource* kept = nullptr, uint32_t home = 0xffffffffu, float* level = nullptr);
+    // A keyframe is as loud as its table over the whole band. Through a low-pass that is not enough: a
+    // sound whose harmonics have moved up is quieter behind a closed filter, one whose harmonics have
+    // moved down is louder. So every keyframe comes with a small table, per frame: the gain that makes
+    // it as loud as the table's own frame through a low-pass whose cutoff sits `x` times the note's
+    // pitch, for x = 1, 1.41, 2 ... 64 (kLifeCompPoints of them), once for a 12 dB and once for a 24 dB
+    // slope (the slopes as the filters have them: already a few dB down well under the cutoff). A voice
+    // looks up its own note against its own cutoff. `level` holds frames * kLifeComp floats.
+    static constexpr int kLifeCompPoints = 13;
+    static constexpr int kLifeComp = 2 * kLifeCompPoints;
+    static float lifeResponse (int slope, float harmonicOverCutoff) noexcept   // how much of a harmonic's energy a low-pass lets by
+    {
+        const float u2 = harmonicOverCutoff * harmonicOverCutoff;
+        if (slope == 0) return 1.0f / (1.0f + u2 * u2);                        // 12 dB: two poles, flat to the cutoff
+        const float one = 1.0f / (1.0f + u2);                                   // 24 dB: four poles in a row, 12 dB down at the cutoff
+        return one * one * one * one;
+    }
+    // slope: 0 a 12 dB low-pass, 1 a 24 dB one, anything else no low-pass at all (the whole band: 1).
+    static float lifeLevel (const float* level, int frames, float morph, int slope, float cutoffOverPitch) noexcept
+    {
+        if (level == nullptr || frames <= 0 || slope < 0 || slope > 1)
+            return 1.0f;
+        const float at = 2.0f * std::log2 (juce::jmax (1.0f, cutoffOverPitch));
+        if (at >= (float) (kLifeCompPoints - 1))
+            return 1.0f;   // wide open
+        const int f = juce::jlimit (0, frames - 1, (int) std::lround (morph * (float) (frames - 1)));
+        const float* row = level + (size_t) f * (size_t) kLifeComp + (size_t) slope * (size_t) kLifeCompPoints;
+        const int i = (int) at;
+        const float open = i + 1 >= kLifeCompPoints - 1 ? 1.0f : row[i + 1];   // the last point is the open end
+        return row[i] + (at - (float) i) * (open - row[i]);
+    }
+
+    static double walkStep (int frames) noexcept;   // seconds of the drift from one keyframe to the next
+    static constexpr double kJourneySegment = 20.0;   // seconds of drift from one destination to the next: twelve crossing over, eight arrived
+    static constexpr double kJourneyAway = 90.0;      // seconds of drift until none of the table's own wave is left
+    static float journeyAway (double travelled) noexcept;   // 0 at home .. 1 with nothing of home left
 
     // The table at `morph`, blended `amt` (0..1) of the way toward the variants at
     // ring position `pos` (any value; it wraps every kLifeVariants).
@@ -88,13 +133,13 @@ struct Tables
         return a + amt * (v0 + t * (v1 - v0) - a);
     }
 
-    // The same with the two shapes handed in: `t` of the way from shape0 to shape1.
-    static float readShaped (const float* base, const float* shape0, const float* shape1, int frames, float level, float morph, float phase, float t, float amt) noexcept
+    // The same with the two shapes handed in: `t` of the way from shape0 to shape1, the shapes scaled by `gain`.
+    static float readShaped (const float* base, const float* shape0, const float* shape1, int frames, float level, float morph, float phase, float t, float amt, float gain = 1.0f) noexcept
     {
         const float a = read (base, frames, level, morph, phase);
         const float v0 = read (shape0, frames, level, morph, phase);
         const float v1 = read (shape1, frames, level, morph, phase);
-        return a + amt * (v0 + t * (v1 - v0) - a);
+        return a + amt * (gain * (v0 + t * (v1 - v0)) - a);
     }
 
     // Mip level whose harmonics stay below Nyquist for this fundamental.
