@@ -21,8 +21,23 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
 
+    // One step of the display's motion, `seconds` after the one before (the screen's refresh calls it
+    // while something moves; tools and checks call it themselves). The drawn wave does not jump to
+    // where the table is: every point eases toward it, so a table that Life is reshaping flows like
+    // something growing. Returns how far the drawn wave moved in this step: the largest change of
+    // any of its points, as a fraction of the wave's full height.
+    float advance (float seconds);
+    bool moving() const noexcept          { return animating; }        // the screen's refresh is driving it
+    bool shownAlive() const noexcept      { return lifeGlow > 0.5f; }  // it wears Life's mark
+    int paintsAsked() const noexcept      { return paints; }           // how many times it has asked to be painted (tools: what the motion costs)
+
 private:
-    void timerCallback() override;
+    void timerCallback() override;        // looks for a change 12 times a second while nothing moves
+    void onRefresh();                     // the screen's refresh, while something moves
+    void step();
+    bool pollParameters();                // what to draw (wave, morph, warp, the table being designed); true if any of it changed
+    void computeTarget();                 // the table as it is now, into `target`
+    void layoutFor (int& rowsOut, int& pointsOut) const;
     void importWavetable();
 
     StacksAudioProcessor& processor;
@@ -35,7 +50,23 @@ private:
     juce::String shownName;
     WaveSpec writtenSpec;                        // the table the engine is designing right now, drawn in place of the real one
     bool writing = false;                        // the engine is writing this oscillator
+    bool lookChanged = false;                    // the caption or the colour changed: repaint even if the wave did not move
+    // What is drawn: `rows` waves (the frames of the table receding into the panel, or the one at the
+    // morph position) of `points` points each. `target` is the table now, `drawn` what the screen shows.
+    std::vector<float> target, drawn;
+    int rows = 0, points = 0;
+    bool missing = false;                        // a User slot with nothing in it
+    float drawnMorph = -1.0f;                    // which frame is lit, eased like the points
+    float lifeAmount = 0.0f;                     // how much of the drawn shape is Life's (0: the table itself)
+    float lifeGlow = 0.0f, stir = 0.0f;          // Life's mark fading in and out; how fast the wave is moving now, 0..1
+    std::vector<float> painted;                  // `drawn` as the screen last showed it
+    float paintedMorph = -1.0f, paintedGlow = 0.0f, paintedStir = 0.0f;
+    int paints = 0;
+    juce::Image frames;                          // the frames behind the bright line, plotted straight into pixels
+    bool animating = false;
+    double lastStepMs = 0.0;
     std::unique_ptr<juce::FileChooser> chooser;
+    juce::VBlankAttachment refresh;
 };
 
 // The sample oscillator's file as an overview with the Start marker. Click to

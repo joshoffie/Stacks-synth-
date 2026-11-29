@@ -11,12 +11,14 @@ namespace stacks
 // survives it: the cutoff opens by up to an octave and a half and hardly closes, an
 // attack never grows long, and nothing that sets how loud a sound is goes down far. Warmth and drive
 // stay near the preset's: a saturator squashes a wave with taller peaks, and the travelling tables have them.
+// The LFOs' speed is no part of the journey at all: it only wobbles, by a tenth at most (0.1375 of an octave),
+// so an LFO is alive and never changes tempo.
 const Life::Target Life::targets[Life::kTargets] = {
     { P::oscA_morph, 0.05f, -0.30f, 0.30f }, { P::oscB_morph, 0.04f, -0.30f, 0.30f }, { P::oscC_morph, 0.04f, -0.30f, 0.30f },
     { P::oscA_warp_amt, 0.08f, -0.20f, 0.40f }, { P::fm_amount, 0.04f, 0.0f, 0.20f },
     { P::filter_cutoff, 0.04f, -0.01f, 0.15f }, { P::filter_res, 0.08f, -0.15f, 0.30f }, { P::filter_env, 0.06f, -0.15f, 0.25f },
     { P::unison_detune, 0.20f, -0.20f, 0.35f }, { P::unison_spread, 0.25f, -0.30f, 0.30f },
-    { P::lfo1_rate, 0.20f, -0.30f, 0.30f }, { P::lfo2_rate, 0.15f, -0.30f, 0.30f },
+    { P::lfo1_rate, 0.1375f, 0.0f, 0.0f, true }, { P::lfo2_rate, 0.1375f, 0.0f, 0.0f, true },
     { P::chorus_mix, 0.10f, -0.10f, 0.15f }, { P::delay_mix, 0.08f, -0.08f, 0.12f }, { P::reverb_mix, 0.08f, -0.08f, 0.12f },
     { P::dist_drive, 0.04f, 0.0f, 0.05f }, { P::char_sat, 0.05f, -0.03f, 0.05f },
     { P::aenv_attack, 0.04f, -0.05f, 0.03f }, { P::aenv_release, 0.08f, -0.10f, 0.20f },
@@ -36,6 +38,13 @@ bool Life::isTarget (int paramIndex) noexcept
 {
     for (const auto& t : targets) if ((int) t.param == paramIndex) return true;
     return false;
+}
+
+// A hold made when an LFO's speed still travelled may carry more than it can move by now: it comes back within today's reach.
+void Life::holdOffsets (const float* offsets) noexcept
+{
+    for (int k = 0; k < kTargets; ++k)
+        heldOffset[k] = targets[k].speed ? juce::jlimit (-targets[k].excursion, targets[k].excursion, offsets[k]) : offsets[k];
 }
 
 float Life::shapeAmount (int level) noexcept
@@ -166,6 +175,11 @@ void Life::apply (SynthParams& p, int level, int numSamples, bool held) noexcept
 
         const int index = (int) targets[t].param;
         const auto& range = paramRange (index);
+        if (targets[t].speed)
+        {
+            p.v[index] = juce::jlimit (range.start, range.end, p.v[index] * std::exp2 (offset));   // a ratio: the same tenth at 0.1 Hz and at 10
+            continue;
+        }
         const float normalised = range.convertTo0to1 (juce::jlimit (range.start, range.end, p.v[index]));
         p.v[index] = range.convertFrom0to1 (juce::jlimit (0.0f, 1.0f, normalised + offset));
     }

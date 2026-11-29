@@ -73,6 +73,7 @@ public:
 
     void resized() override;
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;   // Life's dot on the tabs of the LFOs it is moving
 
     void refreshConnections();
     void refreshEnabled();                       // the Rate knob dims while its LFO is tempo-synced
@@ -89,6 +90,7 @@ private:
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshConnections(); }
     void timerCallback() override;               // a knob Life is moving shows where the engine has it
+    int lifeTabs = 0;                            // bit k: Life is moving LFO k+1's speed
     void showTab (int tab);
     void addVirtualTargetMenu();
 

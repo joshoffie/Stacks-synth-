@@ -91,9 +91,10 @@ private:
 };
 
 //==============================================================================
-WaveDisplay::WaveDisplay (StacksAudioProcessor& p, int o, juce::Colour c) : processor (p), osc (o), colour (c)
+WaveDisplay::WaveDisplay (StacksAudioProcessor& p, int o, juce::Colour c)
+    : processor (p), osc (o), colour (c), refresh (this, [this] { onRefresh(); })
 {
-    setTooltip ("The oscillator's wave at its morph position. Click to import a wavetable (.wav, 2048-sample frames) into a User slot.");
+    setTooltip ("The oscillator's wave at its morph position. With Life on it is the wave Life has made of it, marked LIFE in green. Click to import a wavetable (.wav, 2048-sample frames) into a User slot.");
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
     startTimerHz (12);
 }
@@ -103,7 +104,30 @@ WaveDisplay::~WaveDisplay()
     stopTimer();
 }
 
+// The screen's refresh drives the display while something moves. This timer looks for a change to
+// start it, and keeps a display that gets no refresh (not on a screen: a tool's snapshot) up to date.
 void WaveDisplay::timerCallback()
+{
+    if (juce::Time::getMillisecondCounterHiRes() - lastStepMs > 70.0)
+        step();
+}
+
+void WaveDisplay::onRefresh()
+{
+    if (animating && isShowing() && juce::Time::getMillisecondCounterHiRes() - lastStepMs >= 14.0)   // 60 a second at most
+        step();
+}
+
+void WaveDisplay::step()
+{
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    float seconds = lastStepMs > 0.0 ? (float) juce::jlimit (0.0, 0.1, (now - lastStepMs) / 1000.0) : 0.0f;
+    if (! animating) seconds = juce::jmin (seconds, 1.0f / 60.0f);   // waking up: the first step is a small one, not the whole wait
+    lastStepMs = now;
+    advance (seconds);
+}
+
+bool WaveDisplay::pollParameters()
 {
     const int rawWave = (int) processor.apvts.getRawParameterValue (paramId (oscWaveParam (osc)))->load();
     float rawMorph = processor.apvts.getRawParameterValue (paramId (oscMorphParam (osc)))->load();
@@ -126,27 +150,21 @@ void WaveDisplay::timerCallback()
         spec = processor.writtenWave (osc);
     }
     const bool nowWriting = spec != nullptr || wave != rawWave || warp != rawWarp || std::abs (morph - rawMorph) > 1.0e-3f || std::abs (warpAmt - rawWarpAmt) > 1.0e-3f;
-    if (nowWriting && shownMorph >= 0.0f)
-    {
-        morph = shownMorph + (morph - shownMorph) * 0.3f;          // the morph glides to the written value
-        warpAmt = shownWarpAmt + (warpAmt - shownWarpAmt) * 0.3f;
-    }
     const bool specChanged = spec != nullptr ? (writtenSpec != *spec) : ! writtenSpec.isEmpty();
     if (specChanged) writtenSpec = spec != nullptr ? *spec : WaveSpec();
 
     const int slot = wave >= kCustomWave ? UserWavetables::customSlot (osc) : wave - WavetableBank::kNumBuiltIn;
     const auto name = ! writtenSpec.isEmpty() ? writtenSpec.name : wave >= WavetableBank::kNumBuiltIn ? processor.userWaveName (slot) : juce::String();
-    if (wave != shownWave || std::abs (morph - shownMorph) > 0.002f || name != shownName || warp != shownWarp || std::abs (warpAmt - shownWarpAmt) > 0.002f
-        || specChanged || nowWriting != writing)
-    {
-        shownWave = wave;
-        shownMorph = morph;
-        shownName = name;
-        shownWarp = warp;
-        shownWarpAmt = warpAmt;
-        writing = nowWriting;
-        repaint();
-    }
+    if (name != shownName || nowWriting != writing) lookChanged = true;
+    const bool changed = wave != shownWave || std::abs (morph - shownMorph) > 1.0e-4f || name != shownName || warp != shownWarp
+                         || std::abs (warpAmt - shownWarpAmt) > 1.0e-4f || specChanged || nowWriting != writing;
+    shownWave = wave;
+    shownMorph = morph;
+    shownName = name;
+    shownWarp = warp;
+    shownWarpAmt = warpAmt;
+    writing = nowWriting;
+    return changed;
 }
 
 namespace
@@ -169,28 +187,34 @@ namespace
         }
         return norm > 1.0e-6f ? juce::jlimit (-1.0f, 1.0f, y / std::sqrt (norm) * 0.7f) : 0.0f;
     }
+
+    constexpr int kWaveFrames = 12;   // the frames of the table drawn receding into the panel
 }
 
-void WaveDisplay::paint (juce::Graphics& g)
+// A display with room draws the whole table as frames receding into the panel; a small one, or a
+// User slot with nothing in it, draws the one wave at the morph position.
+void WaveDisplay::layoutFor (int& rowsOut, int& pointsOut) const
 {
-    auto r = getLocalBounds().toFloat();
-    StacksLookAndFeel::drawInset (g, r);
+    const auto r = getLocalBounds().toFloat();
+    rowsOut = r.getWidth() >= 96.0f && r.getHeight() >= 44.0f && ! missing ? kWaveFrames : 1;
+    pointsOut = juce::jlimit (48, 160, (int) r.getWidth() / 2) + 1;
+}
 
+void WaveDisplay::computeTarget()
+{
     const int wave = juce::jmax (0, shownWave);
     const float morph = juce::jlimit (0.0f, 1.0f, shownMorph);
     const bool custom = wave >= kCustomWave;
     const int user = custom ? UserWavetables::customSlot (osc) : wave - WavetableBank::kNumBuiltIn;
     const UserTable* table = user >= 0 ? processor.userWavetables().active (user) : nullptr;
-
-    // faint centre line
-    g.setColour (juce::Colours::white.withAlpha (0.06f));
-    g.drawHorizontalLine ((int) r.getCentreY(), r.getX() + 3.0f, r.getRight() - 3.0f);
-
-    // One cycle of the table at a given morph position (warp included); the
-    // table the engine is designing takes the place of the real one.
     const bool designing = ! writtenSpec.isEmpty();
-    // Life reshapes the table itself: the display draws the shape the voices are reading now.
+    missing = user >= 0 && table == nullptr && ! designing;
+
+    // One cycle of the table at a given morph position (warp included); the table the engine is
+    // designing takes the place of the real one. Life reshapes the table itself: this reads the
+    // shape the voices are reading now.
     const auto life = processor.lifeShown (osc);
+    lifeAmount = designing ? 0.0f : life.amt;
     auto sampleAt = [&] (float m, float phase)
     {
         const float wp = warpPhase (shownWarp, phase >= 1.0f ? 0.999f : phase, shownWarpAmt);
@@ -201,63 +225,262 @@ void WaveDisplay::paint (juce::Graphics& g)
         else                       y = std::sin (juce::MathConstants<float>::twoPi * wp);
         return warpSample (shownWarp, y, shownWarpAmt);
     };
-    const bool missing = user >= 0 && table == nullptr && ! designing;
-    const auto lineColour = missing ? colours::muted : writing ? colours::accent : colour;
-    const int steps = juce::jlimit (48, 160, (int) r.getWidth() / 2);
 
-    if (r.getWidth() >= 96.0f && r.getHeight() >= 44.0f && ! missing)
+    layoutFor (rows, points);
+    target.resize ((size_t) (rows * points));
+    for (int f = 0; f < rows; ++f)
     {
-        // The whole table as frames receding into the panel; the frame the morph
-        // sits on is lit, the others fade with depth.
-        constexpr int frames = 12;
-        const float dx = r.getWidth() * 0.2f / (float) (frames - 1), dy = r.getHeight() * 0.4f / (float) (frames - 1);
-        const float waveW = r.getWidth() - 10.0f - dx * (float) (frames - 1), waveH = r.getHeight() - 10.0f - dy * (float) (frames - 1);
-        const float x0 = r.getX() + 5.0f, yBase = r.getBottom() - 5.0f - waveH * 0.5f;
-        const float morphFrame = morph * (float) (frames - 1);
-        for (int f = frames - 1; f >= 0; --f)
-        {
-            const float m = (float) f / (float) (frames - 1);
-            const float ox = x0 + dx * (float) f, oy = yBase - dy * (float) f;
-            const float closeness = 1.0f - juce::jmin (1.0f, std::abs ((float) f - morphFrame));
-            juce::Path frame;
-            for (int i = 0; i <= steps; ++i)
-            {
-                const float phase = (float) i / (float) steps;
-                const float px = ox + phase * waveW, py = oy - sampleAt (m, phase) * waveH * 0.46f;
-                if (i == 0) frame.startNewSubPath (px, py); else frame.lineTo (px, py);
-            }
-            if (closeness > 0.0f)
-            {
-                juce::Path fill (frame);
-                fill.lineTo (ox + waveW, oy);
-                fill.lineTo (ox, oy);
-                fill.closeSubPath();
-                g.setColour (lineColour.withAlpha (0.1f * closeness));
-                g.fillPath (fill);
-            }
-            const float depthFade = 0.14f + 0.26f * (1.0f - (float) f / (float) (frames - 1));
-            g.setColour (lineColour.withAlpha (closeness > 0.0f ? 0.45f + 0.55f * closeness : depthFade));
-            g.strokePath (frame, juce::PathStrokeType (closeness > 0.5f ? 1.8f : 1.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        }
+        const float m = rows > 1 ? (float) f / (float) (rows - 1) : morph;
+        for (int i = 0; i < points; ++i)
+            target[(size_t) (f * points + i)] = sampleAt (m, (float) i / (float) (points - 1));
+    }
+}
+
+float WaveDisplay::advance (float seconds)
+{
+    pollParameters();
+    computeTarget();
+
+    // Calm mode asks for no motion: the display steps to where the table is, as it always did.
+    const bool calm = processor.calmMode();
+    const bool fresh = drawn.size() != target.size() || drawnMorph < 0.0f;
+    // How quickly the drawn wave follows: promptly under the hand, slower for what the engine writes
+    // and slowest for Life, whose table should swell and settle, not twitch.
+    const float follow = writing ? 0.2f : lifeAmount > 0.001f ? 0.16f : 0.07f;
+    const float k = fresh || calm || seconds <= 0.0f ? 1.0f : 1.0f - std::exp (-seconds / follow);
+
+    float moved = 0.0f, left = 0.0f;
+    if (fresh)
+    {
+        drawn = target;
+        drawnMorph = juce::jlimit (0.0f, 1.0f, shownMorph);
+        moved = 1.0f;
     }
     else
     {
-        juce::Path path;
-        for (int i = 0; i <= steps; ++i)
+        for (size_t i = 0; i < drawn.size(); ++i)
         {
-            const float phase = (float) i / (float) steps;
-            const float px = r.getX() + 4.0f + phase * (r.getWidth() - 8.0f);
-            const float py = r.getCentreY() - sampleAt (morph, phase) * (r.getHeight() * 0.5f - 5.0f);
-            if (i == 0) path.startNewSubPath (px, py); else path.lineTo (px, py);
+            const float gap = target[i] - drawn[i], go = gap * k;
+            drawn[i] += go;
+            moved = juce::jmax (moved, std::abs (go));
+            left = juce::jmax (left, std::abs (gap - go));
+        }
+        const float gap = juce::jlimit (0.0f, 1.0f, shownMorph) - drawnMorph;
+        drawnMorph += gap * k;
+        left = juce::jmax (left, std::abs (gap) * (1.0f - k));
+    }
+    moved *= 0.5f;   // a wave runs from -1 to 1: as a fraction of its full height
+
+    // Life's mark fades in and out with what Life has made of the table, and glows a little more
+    // while the wave is moving fast: it is brightest where it is growing.
+    const float wantGlow = lifeAmount > 0.001f ? 1.0f : 0.0f;
+    const float ease = calm || seconds <= 0.0f ? 1.0f : 1.0f - std::exp (-seconds / 0.35f);
+    lifeGlow += (wantGlow - lifeGlow) * ease;
+    const float speed = seconds > 0.0f && ! fresh ? moved / seconds : 0.0f;                  // heights a second
+    stir += (juce::jlimit (0.0f, 1.0f, speed / 0.6f) - stir) * (calm || seconds <= 0.0f ? 1.0f : 1.0f - std::exp (-seconds / 0.5f));
+
+    // Ask for a paint only when the wave has moved from what is on the screen by enough to see: a tenth
+    // of a pixel anywhere on it. A table growing slowly is repainted some twenty times a second in steps
+    // too small to notice; one moving fast, on every refresh.
+    bool show = fresh || lookChanged || painted.size() != drawn.size();
+    if (! show)
+    {
+        const auto r = getLocalBounds().toFloat();
+        const float span = rows > 1 ? (r.getHeight() - 10.0f - r.getHeight() * 0.4f) * 0.46f : r.getHeight() * 0.5f - 5.0f;   // pixels for a wave's half height
+        float away = 0.0f;
+        for (size_t i = 0; i < drawn.size(); ++i) away = juce::jmax (away, std::abs (drawn[i] - painted[i]));
+        const float slide = rows > 1 ? std::abs (drawnMorph - paintedMorph) * juce::jmax (r.getWidth() * 0.2f, r.getHeight() * 0.4f) : 0.0f;   // the bright line gliding between frames
+        show = away * span >= 0.1f || slide >= 0.1f || std::abs (lifeGlow - paintedGlow) > 0.02f || std::abs (stir - paintedStir) > 0.08f;
+    }
+    if (show)
+    {
+        painted = drawn;   // what the screen shows from the next refresh on
+        paintedMorph = drawnMorph; paintedGlow = lifeGlow; paintedStir = stir;
+        ++paints;
+        repaint();
+    }
+    lookChanged = false;
+    animating = ! calm && (left > 1.0e-3f || std::abs (wantGlow - lifeGlow) > 0.01f || stir > 0.02f
+                           || (lifeAmount > 0.001f && processor.audioRunning()));   // Life keeps reshaping it while it sounds
+    return fresh ? 0.0f : moved;
+}
+
+namespace
+{
+    // One wave of the table drawn straight into the pixels of an image: a thin anti-aliased line, column
+    // by column. Stroking a path costs about a tenth of a millisecond for each of these lines, twelve
+    // to a display, and the displays now move with the screen; this is some twenty times cheaper.
+    // `occlude` (0..1) first dims whatever is already there below the line, so a wave in front hides
+    // the ones behind it and a busy table reads as one surface, not a tangle of lines.
+    void plotWave (juce::Image::BitmapData& px, float scale, float ox, float oy, float width, float amplitude,
+                   const float* y, int points, juce::Colour colour, float thickness, float occlude)
+    {
+        const int w = px.width, h = px.height;
+        const int x0 = juce::jmax (0, (int) std::ceil (ox * scale)), x1 = juce::jmin (w - 1, (int) std::floor ((ox + width) * scale));
+        if (points < 2 || x1 <= x0 || width <= 0.0f)
+            return;
+        const float a = colour.getFloatAlpha();
+        const float pr = a * colour.getFloatRed() * 255.0f, pg = a * colour.getFloatGreen() * 255.0f, pb = a * colour.getFloatBlue() * 255.0f, pa = a * 255.0f;
+        const float half = 0.5f * thickness * scale;
+        const float reach = 14.0f * scale;   // how far below a line it hides what is behind
+        float before = 0.0f;
+        for (int x = x0; x <= x1; ++x)
+        {
+            const float u = juce::jlimit (0.0f, (float) (points - 1), ((float) x / scale - ox) / width * (float) (points - 1));
+            const int i = juce::jmin (points - 2, (int) u);
+            const float at = (oy - (y[i] + (y[i + 1] - y[i]) * (u - (float) i)) * amplitude) * scale;
+            if (x == x0) before = at;
+            const float top = juce::jmin (before, at) - half, bottom = juce::jmax (before, at) + half;
+            before = at;
+            if (occlude > 0.0f)
+                for (int row = juce::jmax (0, (int) bottom); row < juce::jmin (h, (int) (bottom + reach)); ++row)
+                {
+                    const float keep = 1.0f - occlude * (1.0f - ((float) row - bottom) / reach);
+                    auto* p = px.getPixelPointer (x, row);
+                    p[0] = (juce::uint8) ((float) p[0] * keep); p[1] = (juce::uint8) ((float) p[1] * keep);
+                    p[2] = (juce::uint8) ((float) p[2] * keep); p[3] = (juce::uint8) ((float) p[3] * keep);
+                }
+            for (int row = juce::jmax (0, (int) std::floor (top)); row <= juce::jmin (h - 1, (int) std::floor (bottom)); ++row)
+            {
+                const float cover = juce::jlimit (0.0f, 1.0f, juce::jmin ((float) row + 1.0f, bottom) - juce::jmax ((float) row, top));
+                if (cover <= 0.0f) continue;
+                const float keep = 1.0f - cover * a;
+                auto* p = px.getPixelPointer (x, row);   // premultiplied, blue green red alpha
+                p[0] = (juce::uint8) juce::jmin (255.0f, cover * pb + (float) p[0] * keep);
+                p[1] = (juce::uint8) juce::jmin (255.0f, cover * pg + (float) p[1] * keep);
+                p[2] = (juce::uint8) juce::jmin (255.0f, cover * pr + (float) p[2] * keep);
+                p[3] = (juce::uint8) juce::jmin (255.0f, cover * pa + (float) p[3] * keep);
+            }
+        }
+    }
+}
+
+void WaveDisplay::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    StacksLookAndFeel::drawInset (g, r);
+
+    // Before the first step, or at a new size: what is there now, as it is.
+    {
+        int wantRows = 0, wantPoints = 0;
+        layoutFor (wantRows, wantPoints);
+        if (drawn.empty() || wantPoints != points || (wantRows != rows && ! missing))
+        {
+            pollParameters();
+            computeTarget();
+            drawn = target;
+            drawnMorph = juce::jlimit (0.0f, 1.0f, shownMorph);
+            painted = drawn;
+            paintedMorph = drawnMorph;
+            lookChanged = false;
+        }
+    }
+    if (drawn.size() != (size_t) (rows * points) || points < 2)
+        return;
+
+    const int wave = juce::jmax (0, shownWave);
+    const float morph = juce::jlimit (0.0f, 1.0f, drawnMorph);
+    const bool custom = wave >= kCustomWave;
+    const int user = custom ? UserWavetables::customSlot (osc) : wave - WavetableBank::kNumBuiltIn;
+    const UserTable* table = user >= 0 ? processor.userWavetables().active (user) : nullptr;
+    const bool designing = ! writtenSpec.isEmpty();
+
+    // faint centre line
+    g.setColour (juce::Colours::white.withAlpha (0.06f));
+    g.drawHorizontalLine ((int) r.getCentreY(), r.getX() + 3.0f, r.getRight() - 3.0f);
+
+    const auto lineColour = missing ? colours::muted : writing ? colours::accent : colour;
+    const float alive = lifeGlow;   // 0..1: Life has made this wave what it is
+    // The wave at the morph position: its fill, Life's glow under it (stronger while it is growing), the line.
+    auto drawLit = [&] (const juce::Path& path, const juce::Path& halo, const juce::Path& fill, float thickness)
+    {
+        g.setColour (lineColour.withAlpha (0.11f));
+        g.fillPath (fill);
+        if (alive > 0.01f)
+        {
+            g.setColour (colours::life.withAlpha ((0.12f + 0.16f * stir) * alive));
+            g.strokePath (halo, juce::PathStrokeType (6.5f, juce::PathStrokeType::beveled, juce::PathStrokeType::rounded));   // through every other point: a wide soft stroke shows no more, and costs half
+        }
+        g.setColour (lineColour);
+        g.strokePath (path, juce::PathStrokeType (thickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    };
+
+    if (rows > 1)
+    {
+        // The whole table as frames receding into the panel, faint with depth, and in front of them one
+        // bright line: the wave at the morph position, gliding between the frames as the morph moves.
+        const float dx = r.getWidth() * 0.2f / (float) (rows - 1), dy = r.getHeight() * 0.4f / (float) (rows - 1);
+        const float waveW = r.getWidth() - 10.0f - dx * (float) (rows - 1), waveH = r.getHeight() - 10.0f - dy * (float) (rows - 1);
+        const float x0 = 5.0f, yBase = r.getHeight() - 5.0f - waveH * 0.5f;   // in the display's own space
+        const float morphFrame = morph * (float) (rows - 1);
+
+        const float scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+        const int iw = juce::jmax (1, juce::roundToInt (r.getWidth() * scale)), ih = juce::jmax (1, juce::roundToInt (r.getHeight() * scale));
+        if (! frames.isValid() || frames.getWidth() != iw || frames.getHeight() != ih)
+            frames = juce::Image (juce::Image::ARGB, iw, ih, true, juce::SoftwareImageType());
+        else
+            frames.clear (frames.getBounds());
+        {
+            juce::Image::BitmapData px (frames, juce::Image::BitmapData::readWrite);
+            for (int f = rows - 1; f >= 0; --f)
+            {
+                const float closeness = 1.0f - juce::jmin (1.0f, std::abs ((float) f - morphFrame));
+                const float depthFade = 0.14f + 0.26f * (1.0f - (float) f / (float) (rows - 1));
+                plotWave (px, scale, x0 + dx * (float) f, yBase - dy * (float) f, waveW, waveH * 0.46f, drawn.data() + (size_t) (f * points), points,
+                          lineColour.withAlpha (depthFade + 0.25f * closeness), 1.0f, 0.75f * alive);
+            }
+        }
+        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        g.setOpacity (1.0f);   // an image is drawn at the opacity of the colour last set
+        g.drawImage (frames, r, juce::RectanglePlacement::stretchToFit);
+
+        const int f0 = juce::jlimit (0, rows - 2, (int) morphFrame);
+        const float t = juce::jlimit (0.0f, 1.0f, morphFrame - (float) f0);
+        const float* ya = drawn.data() + (size_t) (f0 * points);
+        const float* yb = ya + points;
+        const float ox = r.getX() + x0 + dx * morphFrame, oy = r.getY() + yBase - dy * morphFrame;
+        juce::Path lit, halo;
+        for (int i = 0; i < points; ++i)
+        {
+            const float px = ox + (float) i / (float) (points - 1) * waveW, py = oy - (ya[i] + (yb[i] - ya[i]) * t) * waveH * 0.46f;
+            if (i == 0) { lit.startNewSubPath (px, py); halo.startNewSubPath (px, py); }
+            else        { lit.lineTo (px, py); if (i % 2 == 0 || i == points - 1) halo.lineTo (px, py); }
+        }
+        juce::Path fill (lit);
+        fill.lineTo (ox + waveW, oy);
+        fill.lineTo (ox, oy);
+        fill.closeSubPath();
+        drawLit (lit, halo, fill, 1.8f);
+    }
+    else
+    {
+        juce::Path path, halo;
+        for (int i = 0; i < points; ++i)
+        {
+            const float px = r.getX() + 4.0f + (float) i / (float) (points - 1) * (r.getWidth() - 8.0f);
+            const float py = r.getCentreY() - drawn[(size_t) i] * (r.getHeight() * 0.5f - 5.0f);
+            if (i == 0) { path.startNewSubPath (px, py); halo.startNewSubPath (px, py); }
+            else        { path.lineTo (px, py); if (i % 2 == 0 || i == points - 1) halo.lineTo (px, py); }
         }
         juce::Path fill (path);
         fill.lineTo (r.getRight() - 4.0f, r.getCentreY());
         fill.lineTo (r.getX() + 4.0f, r.getCentreY());
         fill.closeSubPath();
-        g.setColour (lineColour.withAlpha (0.12f));
-        g.fillPath (fill);
-        g.setColour (lineColour);
-        g.strokePath (path, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        drawLit (path, halo, fill, 1.6f);
+    }
+
+    // Life's mark: this wave is what Life has made of the table.
+    if (alive > 0.01f)
+    {
+        const auto tag = r.reduced (6.0f, 4.0f).removeFromTop (11.0f);
+        g.setFont (StacksLookAndFeel::font (8.5f, true));
+        g.setColour (colours::life.withAlpha (alive));
+        g.drawText ("LIFE", tag.toNearestInt(), juce::Justification::centredRight, false);
+        const float dotX = tag.getRight() - 27.0f, dotY = tag.getCentreY();
+        g.setColour (colours::life.withAlpha (0.25f * alive));
+        g.fillEllipse (dotX - 4.5f, dotY - 4.5f, 9.0f, 9.0f);
+        g.setColour (colours::life.withAlpha (alive));
+        g.fillEllipse (dotX - 2.2f, dotY - 2.2f, 4.4f, 4.4f);
     }
 
     // The table's name only when it is a designed or imported one.
@@ -858,16 +1081,16 @@ void SynthPanel::timerCallback()
     }
     modulators->refreshEnabled();
 
-    if (processor.calmMode())
-    {
-        for (auto* knob : knobs) knob->clearLiveValue();
-        return;
-    }
-    const bool lifeOn = (int) apvts.getRawParameterValue (paramId (P::life))->load() > 0 && processor.audioRunning();
+    // Every knob Life moves wears Life's colour on its name while Life is on, sounding or not; the dot
+    // where the engine has it now needs the audio running (and is left out in calm mode, like every marker).
+    const bool lifeOn = (int) apvts.getRawParameterValue (paramId (P::life))->load() > 0;
+    const bool calm = processor.calmMode(), running = processor.audioRunning();
     for (auto* knob : knobs)
     {
-        knob->setShowsLiveAlways (lifeOn && Life::isTarget (knob->parameterIndex()));   // Life moves these: show where they are
-        knob->setLiveValue (processor.liveValue (knob->parameterIndex()));
+        const bool byLife = lifeOn && knob->isEnabled() && Life::isTarget (knob->parameterIndex());
+        knob->setMovedByLife (byLife);
+        if (calm || (byLife && ! running)) knob->clearLiveValue();
+        else                               knob->setLiveValue (processor.liveValue (knob->parameterIndex()));
     }
 }
 

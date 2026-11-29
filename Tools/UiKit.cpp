@@ -870,11 +870,30 @@ static int lifeKnobs (const juce::File& file, int level, int seconds)
     return 0;
 }
 
-// A knob Life is moving has to show it, in the modulators area as in the main panel: the Rate knob
-// of LFO 1 carries a live marker where the engine has it while Life is on, and none when Life is
-// off or the LFO is tempo-synced (its Rate is ignored then).
-//   StacksUiKit --marker-check [picture.png]
-static int markerCheck (const juce::File& picture)
+// What Life is changing has to be plain to see, and only that. With Life on: every knob it moves
+// wears Life's green (its name, and a dot where the engine has it now) whether or not the knob has a
+// modulation ring, in the main panel and on the LFO tabs; the wave displays wear Life's mark; nothing
+// else on the screen is green. With Life off there is no green at all. Checked on the pixels of the
+// real editor, since a marker that is computed and never drawn is how this went wrong before.
+//   StacksUiKit --marker-check [folder for pictures]
+static bool lifeColoured (juce::Colour c)
+{
+    const auto l = stacks::colours::life;
+    const int dr = (int) c.getRed() - (int) l.getRed(), dg = (int) c.getGreen() - (int) l.getGreen(), db = (int) c.getBlue() - (int) l.getBlue();
+    return c.getAlpha() > 200 && dr * dr + dg * dg + db * db < 45 * 45;
+}
+
+static int lifePixels (const juce::Image& image, juce::Rectangle<int> area)
+{
+    area = area.getIntersection (image.getBounds());
+    int n = 0;
+    for (int y = area.getY(); y < area.getBottom(); ++y)
+        for (int x = area.getX(); x < area.getRight(); ++x)
+            if (lifeColoured (image.getPixelAt (x, y))) ++n;
+    return n;
+}
+
+static int markerCheck (const juce::File& pictures)
 {
     using namespace stacks;
     if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
@@ -891,8 +910,8 @@ static int markerCheck (const juce::File& picture)
     p->prepareToPlay (sr, block);
     p->seedLife (4242);
     auto set = [&] (P param, float real) { if (auto* q = p->apvts.getParameter (paramId (param))) q->setValueNotifyingHost (q->convertTo0to1 (real)); };
-    set (P::lfo1_sync, 0.0f);
-    set (P::lfo1_rate, 2.0f);
+    set (P::lfo1_sync, 0.0f); set (P::lfo1_rate, 2.0f);
+    set (P::lfo2_sync, 0.0f);
     set (P::life, 5.0f);
     juce::AudioBuffer<float> buffer (2, block);
     bool first = true;
@@ -901,58 +920,230 @@ static int markerCheck (const juce::File& picture)
         for (int b = 0; b < n; ++b)
         {
             juce::MidiBuffer midi;
-            if (first) { midi.addEvent (juce::MidiMessage::noteOn (1, 48, 0.8f), 0); first = false; }
+            if (first) { for (int note : { 48, 55, 64 }) midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0); first = false; }
             buffer.clear();
             p->processBlock (buffer, midi);
         }
     };
     blocks ((int) (60.0 * sr / block));   // a minute into the journey
 
+    std::unique_ptr<juce::AudioProcessorEditor> editor (p->createEditor());
+    auto* e = dynamic_cast<StacksAudioProcessorEditor*> (editor.get());
+    if (e == nullptr) return 1;
+    e->setSize (1500, 860);   // the design size
+    e->showSynth (-1);
+    auto pump = [&] (int n) { for (int i = 0; i < n; ++i) { blocks (4); juce::MessageManager::getInstance()->runDispatchLoopUntil (40); } };
+    const float scale = 2.0f;
+    auto shoot = [&] (const char* name)
+    {
+        auto image = e->createComponentSnapshot (e->getLocalBounds(), true, scale);
+        if (pictures != juce::File())
+        {
+            pictures.createDirectory();
+            const auto file = pictures.getChildFile (juce::String (name) + ".png");
+            file.deleteFile();
+            juce::FileOutputStream out (file);
+            if (out.openedOk()) juce::PNGImageFormat().writeImageToStream (image, out);
+        }
+        return image;
+    };
+    auto inPicture = [&] (juce::Component& c) { return (e->getLocalArea (&c, c.getLocalBounds()).toFloat() * scale).toNearestInt(); };
+    std::vector<ParamKnob*> knobs;
+    std::vector<WaveDisplay*> waves;
+    std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+    {
+        if (! c.isVisible()) return;
+        if (auto* k = dynamic_cast<ParamKnob*> (&c)) { if (k->parameterIndex() >= 0) knobs.push_back (k); return; }
+        if (auto* w = dynamic_cast<WaveDisplay*> (&c)) { waves.push_back (w); return; }
+        for (auto* child : c.getChildren()) walk (*child);
+    };
+
+    pump (40);
+    auto on = shoot ("life on");
+    for (auto* child : e->getChildren()) walk (*child);   // the editor itself is on no screen here
+    int marked = 0, drawn = 0, strays = 0, unmarkedTargets = 0, ringless = 0;
+    juce::StringArray missing, stray;
+    for (auto* k : knobs)
+    {
+        const bool target = Life::isTarget (k->parameterIndex()) && k->isEnabled();
+        const int green = lifePixels (on, inPicture (*k));
+        if (target)
+        {
+            ++marked;
+            if (k->liveShown() >= 0.0f && green >= 12) ++drawn; else { ++unmarkedTargets; missing.add (spec ((P) k->parameterIndex()).name); }
+        }
+        else if (green > 0) { ++strays; stray.add (spec ((P) k->parameterIndex()).name); }
+    }
+    for (auto* k : knobs) if (Life::isTarget (k->parameterIndex()) && k->parameterIndex() == (int) P::filter_res) ringless += lifePixels (on, inPicture (*k));   // Resonance has no ring on a new sound
+    std::printf ("       Life at 5: %d knobs on the screen are Life's, %d of them drawn in green; %d other knobs show green\n", marked, drawn, strays);
+    if (! missing.isEmpty()) std::printf ("       not drawn: %s\n", missing.joinIntoString (", ").toRawUTF8());
+    if (! stray.isEmpty()) std::printf ("       green where Life moves nothing: %s\n", stray.joinIntoString (", ").toRawUTF8());
+    check (marked == 18, "the screen shows 18 of the 19 knobs Life moves (LFO 2's Rate is on its own tab)");
+    check (unmarkedTargets == 0, "every one of them is drawn in Life's green: its name and the dot where the engine has it");
+    check (ringless >= 12, "a knob with no modulation ring (Resonance) is drawn too: that was the one that never showed");
+    check (strays == 0, "no knob Life leaves alone shows any green");
+    int aliveWaves = 0, greenWaves = 0;
+    for (auto* w : waves) { if (w->shownAlive()) ++aliveWaves; if (lifePixels (on, inPicture (*w)) >= 12) ++greenWaves; }
+    check (waves.size() == 3 && aliveWaves >= 1 && greenWaves == aliveWaves, "the wave displays of the tables Life is reshaping wear Life's mark (" + juce::String (aliveWaves) + " of " + juce::String ((int) waves.size()) + " sounding)");
+    {
+        // LFO 2's Rate is not on the screen while the LFO 1 tab is open: its tab carries the dot.
+        ModulatorsPanel* panel = nullptr;
+        std::function<void (juce::Component&)> findPanel = [&] (juce::Component& c) { if (auto* m = dynamic_cast<ModulatorsPanel*> (&c)) { panel = m; return; } for (auto* child : c.getChildren()) if (panel == nullptr) findPanel (*child); };
+        findPanel (*e);
+        check (panel != nullptr, "the modulators area is on the screen");
+        if (panel != nullptr)
+        {
+            auto area = inPicture (*panel);
+            area = area.withHeight ((int) (24.0f * scale)).withWidth ((int) (160.0f * scale));   // the LFO 1 and LFO 2 tabs
+            check (lifePixels (on, area) >= 20, "the LFO 1 and LFO 2 tabs carry Life's dot, so LFO 2's speed shows whichever tab is open");
+        }
+    }
+
+    // Tempo-synced, an LFO ignores its Rate: Life is not moving it, and it says so.
+    set (P::lfo1_sync, 3.0f);
+    pump (12);
+    {
+        auto synced = shoot ("life on, lfo 1 synced");
+        ParamKnob* rate = nullptr;
+        for (auto* k : knobs) if (k->parameterIndex() == (int) P::lfo1_rate) rate = k;
+        check (rate != nullptr && rate->liveShown() < 0.0f && lifePixels (synced, inPicture (*rate)) == 0, "a tempo-synced LFO ignores its Rate: no green on that knob");
+    }
+    set (P::lfo1_sync, 0.0f);
+
+    // The engine writing a value shows on a knob without a ring too (the same early return hid it).
+    {
+        ParamKnob* plain = nullptr;
+        for (auto* k : knobs) if (k->parameterIndex() == (int) P::oscB_level) plain = k;
+        if (plain != nullptr)
+        {
+            auto before = plain->createComponentSnapshot (plain->getLocalBounds(), true, scale);
+            plain->showWritten (0.9f);
+            juce::Thread::sleep (30);
+            auto after = plain->createComponentSnapshot (plain->getLocalBounds(), true, scale);
+            int changed = 0;
+            for (int y = 0; y < after.getHeight(); ++y) for (int x = 0; x < after.getWidth(); ++x) if (after.getPixelAt (x, y) != before.getPixelAt (x, y)) ++changed;
+            plain->clearWritten();
+            check (changed > 40, "a value the engine writes shows its travelling marker on a knob with no ring");
+        }
+    }
+
+    set (P::life, 0.0f);
+    pump (60);
+    auto off = shoot ("life off");
+    check (lifePixels (off, off.getBounds()) == 0, "Life off: no green anywhere on the screen");
+
+    editor.reset();
+    std::printf ("%s\n", failures == 0 ? "MARKER CHECK PASSED" : "MARKER CHECK FAILED");
+    return failures == 0 ? 0 : 1;
+}
+
+// The wave display has to move like something growing, not tick like a machine. A table Life is
+// reshaping is drawn 60 times a second with every point easing toward where the table is; before, it
+// jumped there 12 times a second. This plays a patch with Life on and compares the two: how far the
+// drawn wave moves in one frame, and what a frame costs.
+//   StacksUiKit --wave-motion [patch.json] [level 5] [seconds 60]
+static int waveMotion (const juce::File& file, int level, int seconds)
+{
+    using namespace stacks;
+    if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        return 2;
+    }
+    int failures = 0;
+    auto check = [&] (bool ok, const juce::String& what) { std::printf ("  %s  %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+    const double sr = 48000.0;
+    const int block = 160;   // five blocks to a frame at 60 a second
+    auto p = std::make_unique<StacksAudioProcessor>();
+    p->setNonRealtime (true);
+    p->prepareToPlay (sr, block);
+    p->seedLife (4242);
+    if (file.existsAsFile()) { if (const auto patch = Patch::fromJson (file.loadFileAsString())) p->applyPatch (*patch); }
+    if (auto* param = p->apvts.getParameter ("life")) param->setValueNotifyingHost (param->convertTo0to1 ((float) level));
+
     StacksLookAndFeel lnf;
     juce::LookAndFeel::setDefaultLookAndFeel (&lnf);
     {
-        ModulatorsPanel panel (*p);
-        panel.setSize (900, SynthPanel::kModulatorsHeight);
-        auto pump = [&] { for (int i = 0; i < 12; ++i) { blocks (4); juce::MessageManager::getInstance()->runDispatchLoopUntil (40); } };
-        std::function<ParamKnob* (juce::Component&, int)> find = [&] (juce::Component& c, int index) -> ParamKnob*
+        WaveDisplay fluid (*p, 0, colours::rowSound), stepped (*p, 0, colours::rowSound);
+        fluid.setSize (236, 52); stepped.setSize (236, 52);
+        juce::AudioBuffer<float> buffer (2, block);
+        const int chord[3] = { 48, 55, 64 };
+        std::vector<float> perFrame, perTick, steppedPerFrame;
+        double advanceMs = 0.0;
+        int paintsBefore = 0, busiest = 0, inThisSecond = 0;
+        const int frames = seconds * 60, warmUp = 15 * 60;   // the journey has to be under way before anything is counted
+        for (int f = 0; f < frames + warmUp; ++f)
         {
-            if (auto* k = dynamic_cast<ParamKnob*> (&c); k != nullptr && k->parameterIndex() == index) return k;
-            for (auto* child : c.getChildren()) if (auto* k = find (*child, index)) return k;
-            return nullptr;
-        };
-        auto* rate = find (panel, (int) P::lfo1_rate);
-        auto* phase = find (panel, (int) P::lfo1_phase);
-        check (rate != nullptr && phase != nullptr, "the LFO 1 tab has its Rate and Phase knobs");
-        if (rate != nullptr && phase != nullptr)
-        {
-            const auto& range = paramRange ((int) P::lfo1_rate);
-            pump();
-            const float engine = p->liveValue ((int) P::lfo1_rate), shown = rate->liveShown();
-            const float own = range.convertTo0to1 (2.0f), where = range.convertTo0to1 (juce::jlimit (range.start, range.end, engine));
-            std::printf ("       the knob is set to 2.00 Hz (%.3f of its travel); the engine has it at %.2f Hz (%.3f); the marker is drawn at %.3f\n", (double) own, (double) engine, (double) where, (double) shown);
-            check (std::abs (where - own) > 0.01f, "with Life at 5 the engine has LFO 1's Rate somewhere other than the knob");
-            check (shown >= 0.0f && std::abs (shown - where) < 0.03f, "the Rate knob shows a live marker where the engine has it");
-            check (phase->liveShown() < 0.0f, "a knob Life does not move (Phase) shows no marker");
-            if (picture != juce::File())
+            for (int b = 0; b < 5; ++b)
             {
-                const auto image = panel.createComponentSnapshot (panel.getLocalBounds(), true, 2.0f);
-                picture.deleteFile();
-                juce::FileOutputStream out (picture);
-                if (out.openedOk()) juce::PNGImageFormat().writeImageToStream (image, out);
+                juce::MidiBuffer midi;
+                const int at = f * 5 + b, bar = 4 * 300;   // a chord every four seconds, held three and a half
+                if (at % bar == 0) for (int n : chord) midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+                if (at % bar == bar - 150) for (int n : chord) midi.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+                buffer.clear();
+                p->processBlock (buffer, midi);
             }
-            set (P::lfo1_sync, 3.0f);
-            pump();
-            if (auto* r = find (panel, (int) P::lfo1_rate)) check (r->liveShown() < 0.0f, "a tempo-synced LFO ignores its Rate: no marker on it");
-            set (P::lfo1_sync, 0.0f);
-            pump();
-            if (auto* r = find (panel, (int) P::lfo1_rate)) check (r->liveShown() >= 0.0f, "back to Free: the marker is back");
-            set (P::life, 0.0f);
-            pump();
-            if (auto* r = find (panel, (int) P::lfo1_rate)) check (r->liveShown() < 0.0f, "Life off: no marker, the knob is the whole truth again");
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            const float moved = fluid.advance (1.0f / 60.0f);
+            advanceMs += juce::Time::getMillisecondCounterHiRes() - t0;
+            float jump = 0.0f;
+            if (f % 5 == 0) jump = stepped.advance (0.0f);   // the display as it was: all the way, 12 times a second
+            if (f == warmUp) paintsBefore = inThisSecond = fluid.paintsAsked();
+            if (f > warmUp && (f - warmUp) % 60 == 0) { busiest = juce::jmax (busiest, fluid.paintsAsked() - inThisSecond); inThisSecond = fluid.paintsAsked(); }
+            if (f >= warmUp)
+            {
+                perFrame.push_back (moved);
+                steppedPerFrame.push_back (jump);
+                if (f % 5 == 0) perTick.push_back (jump);
+            }
         }
+        auto stats = [] (std::vector<float> v, float& mean, float& p99, float& top)
+        {
+            std::sort (v.begin(), v.end());
+            double sum = 0.0; for (float x : v) sum += x;
+            mean = v.empty() ? 0.0f : (float) (sum / (double) v.size());
+            p99 = v.empty() ? 0.0f : v[(size_t) ((double) (v.size() - 1) * 0.99)];
+            top = v.empty() ? 0.0f : v.back();
+        };
+        // how evenly it moves: the largest frame against the typical one. A display that jumps every fifth frame is all peaks.
+        auto unevenness = [] (const std::vector<float>& v)
+        {
+            double sum = 0.0, sq = 0.0; for (float x : v) { sum += x; sq += (double) x * x; }
+            const double mean = sum / (double) juce::jmax ((size_t) 1, v.size());
+            return mean > 0.0 ? std::sqrt (juce::jmax (0.0, sq / (double) v.size() - mean * mean)) / mean : 0.0;
+        };
+        float fm = 0, f99 = 0, ft = 0, tm = 0, t99 = 0, tt = 0;
+        stats (perFrame, fm, f99, ft);
+        stats (perTick, tm, t99, tt);
+        // one frame's paint, at the size and the 2x scale of a Retina screen
+        // (drawn the way the plug-in's window is drawn on a Mac: by the system's own renderer)
+        juce::Image image (juce::Image::ARGB, 472, 104, true, juce::NativeImageType());
+        const double p0 = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < 200; ++i)
+        {
+            juce::Graphics g (image);
+            g.addTransform (juce::AffineTransform::scale (2.0f));
+            fluid.paint (g);
+        }
+        const double paintMs = (juce::Time::getMillisecondCounterHiRes() - p0) / 200.0;
+        std::printf ("Life %d, %d seconds counted, %s\n", level, seconds, file.existsAsFile() ? file.getFileName().toRawUTF8() : "a new sound");
+        std::printf ("  how far the drawn wave moves at once, as a share of its height:\n");
+        std::printf ("    before (jumps 12 times a second):  typical %.2f%%, 99 in 100 under %.2f%%, the largest %.2f%%\n", 100.0 * tm, 100.0 * t99, 100.0 * tt);
+        std::printf ("    now (eases 60 times a second):     typical %.2f%%, 99 in 100 under %.2f%%, the largest %.2f%%\n", 100.0 * fm, 100.0 * f99, 100.0 * ft);
+        std::printf ("  how unevenly it moves from frame to frame (0 = perfectly even): before %.2f, now %.2f\n", unevenness (steppedPerFrame), unevenness (perFrame));
+        const double workMs = advanceMs / (double) (frames + warmUp);
+        const double paintsASecond = (double) (fluid.paintsAsked() - paintsBefore) / (double) seconds;
+        const double typicalCore = 3.0 * (60.0 * workMs + paintsASecond * paintMs) / 10.0, worstCore = 3.0 * 60.0 * (workMs + paintMs) / 10.0;
+        std::printf ("  a step costs %.3f ms to work out, 60 times a second; a paint costs %.3f ms, and it asked for %.1f a second (%d in its busiest second)\n",
+                     workMs, paintMs, paintsASecond, busiest);
+        std::printf ("  for the three displays that is %.1f%% of one core as played here, %.1f%% if every refresh were painted\n", typicalCore, worstCore);
+        check (fluid.shownAlive(), "the display is drawing what Life has made of the table");
+        check (tt > 0.0f && ft < 0.5f * tt && f99 < 0.5f * t99, "the largest move in one frame, and 99 in 100 of them, are less than half the old display's jumps");
+        check (unevenness (perFrame) < 0.5 * unevenness (steppedPerFrame), "it moves less than half as unevenly from frame to frame");
+        check (typicalCore < 6.0 && worstCore < 12.0, "three displays take under 6% of one core as played here, and under 12% painted on every refresh");
     }
     juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
-    std::printf ("%s\n", failures == 0 ? "MARKER CHECK PASSED" : "MARKER CHECK FAILED");
+    std::printf ("%s\n", failures == 0 ? "WAVE MOTION CHECK PASSED" : "WAVE MOTION CHECK FAILED");
     return failures == 0 ? 0 : 1;
 }
 
@@ -1080,7 +1271,7 @@ static int keysCheck()
 
 int main (int argc, char** argv)
 {
-    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check"))
+    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check" && juce::String (argv[1]) != "--wave-motion"))
     {
         std::printf ("usage: StacksUiKit <output directory> [scale] [preset.json]   (screens labeled with skin file names)\n"
                      "       StacksUiKit --export-skin <output directory> [scale]\n"
@@ -1090,7 +1281,8 @@ int main (int argc, char** argv)
                      "       StacksUiKit --taste-check                        (a rating is part of the profile at once; needs CFFIXED_USER_HOME set to an empty folder)\n"
                      "       StacksUiKit --freeze-check                       (Life makes new shapes, Freeze holds and restores them; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --keys-check                         (the on-screen keys and the sound stay together; needs CFFIXED_USER_HOME too)\n"
-                     "       StacksUiKit --marker-check [picture.png]         (a knob Life moves shows where the engine has it, in the modulators area too; needs CFFIXED_USER_HOME too)\n"
+                     "       StacksUiKit --marker-check [folder for pictures] (everything Life is moving is drawn in Life's green, and nothing else; needs CFFIXED_USER_HOME too)\n"
+                     "       StacksUiKit --wave-motion [patch.json] [level] [seconds]                     (how smoothly a wave display follows a table Life is reshaping; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-knobs <patch.json> [level] [seconds]                      (where Life takes each of its knobs, and how fast LFO 1 and 2 really ran; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-probe <patch.json> [level] [seconds] [freeze at second]   (how loud and bright a patch stays with Life on; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-harmonics <patch.json> [level] [seconds] [note]           (where Life takes each harmonic of a held note; needs CFFIXED_USER_HOME too)\n");
@@ -1110,6 +1302,9 @@ int main (int argc, char** argv)
                               argc > 4 ? juce::String (argv[4]).getIntValue() : 40, argc > 5 ? juce::String (argv[5]).getIntValue() : 48);
     if (juce::String (argv[1]) == "--marker-check")
         return markerCheck (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File());
+    if (juce::String (argv[1]) == "--wave-motion")
+        return waveMotion (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File(), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
+                           argc > 4 ? juce::String (argv[4]).getIntValue() : 60);
     if (juce::String (argv[1]) == "--life-knobs" && argc > 2)
         return lifeKnobs (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
                           argc > 4 ? juce::String (argv[4]).getIntValue() : 180);

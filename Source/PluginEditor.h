@@ -36,6 +36,7 @@ public:
     // the StacksUiKit tool; the editor ends up back on Home.
     void renderScreens (const juce::File& directory, float scale, bool annotate = true);
     void showHomeResults() { homeView.showResults(); }   // tools: the five-sounds screen
+    void showSynth (int view = -1) { setHome (false); synthPanel.setView (view); }   // tools: the synth screen (-1: every section)
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;

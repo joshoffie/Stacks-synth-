@@ -48,10 +48,12 @@ public:
     // Freeze: where Life has every knob now (a fraction of its travel), and the
     // place to keep them while held. Let go, they ease back into the wander.
     float offset (int k) const noexcept            { return offsetNow[juce::jlimit (0, kTargets - 1, k)]; }
-    void holdOffsets (const float* offsets) noexcept   { for (int k = 0; k < kTargets; ++k) heldOffset[k] = offsets[k]; }
+    void holdOffsets (const float* offsets) noexcept;
 
 private:
-    struct Target { P param; float excursion; float nearest, furthest; };   // fractions of the knob's range at level 5: how far it wanders; the least and most a destination moves it
+    // Fractions of the knob's range at level 5: how far it wanders; the least and most a destination moves it.
+    // A `speed` (an LFO's Rate) moves by a ratio instead, the same wherever its steep knob is set: the numbers are octaves.
+    struct Target { P param; float excursion; float nearest, furthest; bool speed = false; };
     static const Target targets[kTargets];
     // Smooth noise that never repeats: random values a step apart, joined by a curve through them.
     struct Wander

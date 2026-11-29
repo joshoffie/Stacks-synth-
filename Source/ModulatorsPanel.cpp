@@ -324,14 +324,42 @@ ModulatorsPanel::~ModulatorsPanel()
 void ModulatorsPanel::timerCallback()
 {
     refreshEnabled();
-    const bool lifeOn = ! processor.calmMode() && processor.audioRunning()
-                        && (int) processor.apvts.getRawParameterValue (paramId (P::life))->load() > 0;
+    const bool lifeOn = (int) processor.apvts.getRawParameterValue (paramId (P::life))->load() > 0;
+    const bool live = ! processor.calmMode() && processor.audioRunning();
     for (auto& c : content)
         if (auto* knob = dynamic_cast<ParamKnob*> (c.get()))
         {
-            const bool moved = lifeOn && knob->isEnabled() && Life::isTarget (knob->parameterIndex());
-            knob->setShowsLiveAlways (moved);
-            if (moved) knob->setLiveValue (processor.liveValue (knob->parameterIndex()));
+            const bool byLife = lifeOn && knob->isEnabled() && Life::isTarget (knob->parameterIndex());
+            knob->setMovedByLife (byLife);
+            if (byLife && live) knob->setLiveValue (processor.liveValue (knob->parameterIndex()));
+            else                knob->clearLiveValue();
+        }
+
+    // The tabs of the LFOs whose speed Life is moving carry Life's dot, so it shows whichever tab is open.
+    int marked = 0;
+    for (int k = 0; k < kNumLfos; ++k)
+        if (lifeOn && Life::isTarget ((int) lfoRateParam (k)) && (int) processor.apvts.getRawParameterValue (paramId (lfoSyncParam (k)))->load() == 0)
+            marked |= 1 << k;
+    if (marked != lifeTabs)
+    {
+        lifeTabs = marked;
+        for (int k = 0; k < kNumLfos; ++k)
+            tabButtons[k].setTooltip (juce::String ("Click to edit. Drag onto any knob to connect it.") + ((marked >> k) & 1 ? "\nLife is moving this LFO's speed a little (the green dot)." : ""));
+        repaint();
+    }
+}
+
+void ModulatorsPanel::paintOverChildren (juce::Graphics& g)
+{
+    for (int k = 0; k < kNumLfos; ++k)
+        if ((lifeTabs >> k) & 1)
+        {
+            const auto b = tabButtons[k].getBounds().toFloat();
+            const juce::Point<float> at (b.getCentreX() + 25.0f, b.getCentreY() - 4.0f);
+            g.setColour (colours::life.withAlpha (0.22f));
+            g.fillEllipse (at.x - 5.0f, at.y - 5.0f, 10.0f, 10.0f);
+            g.setColour (colours::life);
+            g.fillEllipse (at.x - 2.5f, at.y - 2.5f, 5.0f, 5.0f);
         }
 }
 

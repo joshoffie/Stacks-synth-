@@ -33,6 +33,7 @@ void loadThemeFile (const juce::File& file)
     pick ("rowSound",    colours::rowSound);
     pick ("rowFilter",   colours::rowFilter);
     pick ("rowMovement", colours::rowMovement);
+    pick ("life",        colours::life);
     pick ("rowSpace",    colours::rowSpace);
     pick ("rowShape",    colours::rowShape);
     pick ("rowMacro",    colours::rowMacro);
@@ -168,7 +169,7 @@ ParamKnob::ParamKnob (juce::AudioProcessorValueTreeState& apvts, const ParamSpec
     baseTip = juce::String (spec.aiHint).upToFirstOccurrenceOf (" (User 1-4", false, false);   // the rest is guidance for the designer, not the player
     slider.setTooltip (baseTip);
     slider.onPopup = [this] { showModulationMenu(); };
-    slider.onValueChange = [this] { if (showingValue) updateCaption(); if (! modulations.empty()) repaint(); };
+    slider.onValueChange = [this] { if (showingValue) updateCaption(); if (! modulations.empty() || movedByLife) repaint(); };
     slider.addMouseListener (this, false);   // enter / exit reach the cell, so the caption can switch to the value
     addAndMakeVisible (slider);
 
@@ -248,6 +249,8 @@ void ParamKnob::updateTooltip()
         tip << "\n\nModulated by " << parts.joinIntoString (", ")
             << "\nClick a ring to open its source, drag it to set the depth, right-click the knob for the list.";
     }
+    if (movedByLife)
+        tip << "\n\nLife is moving this. The green dot is where it is right now; the knob stays where you set it.";
     slider.setTooltip (tip);
 }
 
@@ -301,16 +304,19 @@ void ParamKnob::showModulationMenu()
     });
 }
 
-void ParamKnob::setShowsLiveAlways (bool on)
+void ParamKnob::setMovedByLife (bool on)
 {
-    if (showLiveAlways == on) return;
-    showLiveAlways = on;
-    if (! on && modulations.empty()) clearLiveValue();
+    if (movedByLife == on) return;
+    movedByLife = on;
+    if (! on && modulations.empty()) liveNorm = -1.0f;
+    updateCaption();
+    updateTooltip();
+    repaint();
 }
 
 void ParamKnob::setLiveValue (float realValue)
 {
-    if ((modulations.empty() && ! showLiveAlways) || paramIndex < 0)
+    if ((modulations.empty() && ! movedByLife) || paramIndex < 0)
         return;
     const float norm = (float) slider.valueToProportionOfLength (juce::jlimit (slider.getMinimum(), slider.getMaximum(), (double) realValue));
     if (std::abs (norm - liveNorm) > 0.002f)
@@ -378,7 +384,7 @@ void ParamKnob::updateCaption()
     else
     {
         label.setText (s.name, juce::dontSendNotification);
-        colour = large ? colours::text : colours::muted;
+        colour = movedByLife ? colours::life : large ? colours::text : colours::muted;   // Life's colour on the name of everything it is moving
     }
     label.setColour (juce::Label::textColourId, isEnabled() ? colour : colour.withAlpha (0.35f));
 }
@@ -481,8 +487,9 @@ void ParamKnob::paint (juce::Graphics& g)
         g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (1.0f), 5.0f, 1.2f);
     }
 
-    if (modulations.empty())
-        return;
+    const bool marker = liveNorm >= 0.0f && isEnabled();
+    if (modulations.empty() && writtenNorm < 0.0f && ! marker)
+        return;   // no rings and no marker to draw
 
     // Mirror the look-and-feel's rotary geometry so the rings sit just outside the knob arc.
     const auto kb = knobBounds();
@@ -545,18 +552,28 @@ void ParamKnob::paint (juce::Graphics& g)
         g.fillEllipse (centre.x + outer * std::sin (a1) - 3.0f, centre.y - outer * std::cos (a1) - 3.0f, 6.0f, 6.0f);
     }
 
-    // Live marker: where the modulation has the value right now.
-    if (liveNorm >= 0.0f && isEnabled())
+    // Live marker: where the modulation, or Life, has the value right now. Life's wears its own
+    // colour and a soft halo, so what Life is moving can be told from across the panel.
+    if (marker)
     {
         const float outer = ringRadiusFor (juce::jmax (0, (int) modulations.size() - 1));
         const float a0 = rotary.startAngleRadians + v0 * span;
         const float a1 = rotary.startAngleRadians + juce::jlimit (0.0f, 1.0f, liveNorm) * span;
+        const auto colour = movedByLife ? colours::life : colours::text;
+        const juce::Point<float> dot (centre.x + outer * std::sin (a1), centre.y - outer * std::cos (a1));
         juce::Path sweep;
         sweep.addCentredArc (centre.x, centre.y, outer, outer, 0.0f, juce::jmin (a0, a1), juce::jmax (a0, a1), true);
-        g.setColour (colours::text.withAlpha (0.85f));
+        if (movedByLife)
+        {
+            g.setColour (colour.withAlpha (0.2f));
+            g.strokePath (sweep, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.fillEllipse (dot.x - 6.0f, dot.y - 6.0f, 12.0f, 12.0f);
+        }
+        g.setColour (colour.withAlpha (movedByLife ? 0.95f : 0.85f));
         g.strokePath (sweep, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour (colours::text);
-        g.fillEllipse (centre.x + outer * std::sin (a1) - 2.6f, centre.y - outer * std::cos (a1) - 2.6f, 5.2f, 5.2f);
+        g.setColour (colour);
+        const float r = movedByLife ? 3.0f : 2.6f;
+        g.fillEllipse (dot.x - r, dot.y - r, 2.0f * r, 2.0f * r);
     }
 }
 
@@ -765,7 +782,7 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
     caption.setFont (StacksLookAndFeel::font (11.0f, true));
     caption.setColour (juce::Label::textColourId, colours::muted);
     caption.setJustificationType (juce::Justification::centredRight);
-    caption.setTooltip ("Life: the sound travels while you play. Each wavetable moves from its own wave through one newly invented wave after another, about every twenty seconds, and the filter and the rest go with it: the longer you play, the further from the preset. Freeze keeps what you find. Off is the preset exactly; 1 stays close, 5 goes anywhere.");
+    caption.setTooltip ("Life: the sound travels while you play. Each wavetable moves from its own wave through one newly invented wave after another, about every twenty seconds, and the filter and the rest go with it: the longer you play, the further from the preset. Freeze keeps what you find. Everything Life is moving is marked in green: the wave displays, and the name and a green dot on each knob. Off is the preset exactly; 1 stays close, 5 goes anywhere.");
     if (! compact) addAndMakeVisible (caption);
     const int count = compact ? 1 : Life::kLevels + 1;
     for (int i = 0; i < count; ++i)
@@ -774,9 +791,9 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
         b->setClickingTogglesState (false);
         b->setWantsKeyboardFocus (false);
         b->setMouseClickGrabsKeyboardFocus (false);
-        b->setColour (juce::TextButton::buttonOnColourId, colours::accent);
+        b->setColour (juce::TextButton::buttonOnColourId, colours::life);   // Life's colour: the same green marks everything it is moving
         b->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-        b->setTooltip (compact ? "Life: the sound travels while you play. Each wavetable moves from its own wave through one newly invented wave after another, about every twenty seconds, and the filter and the rest go with it: the longer you play, the further from the preset. Freeze keeps what you find. Off is the preset exactly. Click to pick an amount, 1 (stays close) to 5 (goes anywhere)."
+        b->setTooltip (compact ? "Life: the sound travels while you play. Each wavetable moves from its own wave through one newly invented wave after another, about every twenty seconds, and the filter and the rest go with it: the longer you play, the further from the preset. Freeze keeps what you find. Everything Life is moving is marked in green: the wave displays, and the name and a green dot on each knob. Off is the preset exactly. Click to pick an amount, 1 (stays close) to 5 (goes anywhere)."
                                : i == 0 ? "Off: the preset exactly" : "Life " + juce::String (i) + (i == 1 ? ": stays close to the preset" : i == 5 ? ": travels anywhere" : ""));
         if (compact)
         {
@@ -815,7 +832,7 @@ void LifeSwitch::enableFreeze (std::function<bool()> frozenNow, std::function<vo
     freezeButton.setClickingTogglesState (false);
     freezeButton.setWantsKeyboardFocus (false);
     freezeButton.setMouseClickGrabsKeyboardFocus (false);
-    freezeButton.setColour (juce::TextButton::buttonOnColourId, colours::accent);
+    freezeButton.setColour (juce::TextButton::buttonOnColourId, colours::life);
     freezeButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
     freezeButton.setTooltip ("Freeze: keeps the sound Life has got to, exactly as it is right now: the waves the tables have reached and every knob it has moved. Nothing travels until you click again, and it is saved with the sound.");
     if (compact)

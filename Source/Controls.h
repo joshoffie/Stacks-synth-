@@ -30,12 +30,16 @@ namespace colours
     inline juce::Colour rowShape    { 0xffc07cf0 }; // violet
     inline juce::Colour rowMacro    { 0xffffd166 }; // gold
     inline juce::Colour rowSample   { 0xff9ad17b }; // green
+
+    // Life's own colour, used for nothing else: the Life button when it is on, and every
+    // control Life is moving (its caption, the dot where it is now, the wave displays).
+    inline juce::Colour life        { 0xff6dff8e }; // spring green
 }
 
 // Reads a theme file: a JSON object of hex colours ("rrggbb" or "aarrggbb")
 // under any of the keys background, panel, card, accent, accentDim, text,
 // muted, outline, rowSound, rowFilter, rowMovement, rowSpace, rowShape,
-// rowMacro, rowSample. Missing keys keep the default. Call before any window
+// rowMacro, rowSample, life. Missing keys keep the default. Call before any window
 // is created.
 void loadThemeFile (const juce::File&);
 
@@ -79,7 +83,7 @@ public:
     void flash();                                      // show the value in the accent colour for a moment (a tweak moved it)
     void showWritten (float realValue);                // the engine just wrote this value: the marker travels to it and the caption shows it
     void clearWritten();
-    void setShowsLiveAlways (bool);                    // show the live marker even without modulation (Life moves this knob)
+    void setMovedByLife (bool);                        // Life is moving this knob: its caption and its live marker wear Life's colour, with or without modulation
     int parameterIndex() const { return paramIndex; }
     float liveShown() const noexcept { return liveNorm; }   // where the live marker is drawn, 0..1 of the knob's travel; -1 = none (for checks)
 
@@ -133,7 +137,7 @@ private:
     int paramIndex = -1;
     bool compact = false, large = false, assignMode = false, dragOver = false, showingValue = false, flashing = false;
     float liveNorm = -1.0f;                          // -1 = none
-    bool showLiveAlways = false;
+    bool movedByLife = false;
     float writtenNorm = -1.0f, writtenFromNorm = 0.0f, writtenReal = 0.0f;   // the engine's value in progress; -1 = none
     double writtenStartMs = 0.0;
     juce::Colour assignColour, dragColour;

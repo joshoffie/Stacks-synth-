@@ -190,12 +190,28 @@ energy the table gives them and the fundamental a quarter of its share, so the
 note and its body stay; its phases spread its energy over the cycle, so it has
 no tall peaks for a saturator to squash; and each note is corrected for what its
 own low-pass lets through (`Tables::lifeLevel`). The knobs travel with the
-tables: each destination is also a setting of the nineteen knobs Life moves (the
-cutoff opened by up to an octave and a half and hardly ever closed, resonance,
-the Morphs, width, the speed of LFO 1 and 2, a little of the effects), reached
-while the table crosses over. A knob Life is moving shows a live marker where
-the engine has it, in the main panel and on the LFO tabs alike; the knob itself
-stays where the preset put it. Level 1 goes 15% of the way to wherever the journey is and runs it at half
+tables: each destination is also a setting of the knobs Life moves (the cutoff
+opened by up to an octave and a half and hardly ever closed, resonance, the
+Morphs, width, a little of the effects), reached while the table crosses over.
+The speed of LFO 1 and 2 is no part of the journey: it only wobbles, by a tenth
+at most at level 5 and the same wherever the Rate knob is set, so an LFO is
+alive and never changes tempo.
+
+What Life is changing is always plain to see, in one colour used for nothing
+else (`colours::life`, a spring green; the Life button is lit in it): each of
+the nineteen knobs it moves has its name in green and a green dot on its ring
+where the engine has it now, the knob itself staying where it was set; the
+wave display of every table it is reshaping is marked LIFE and glows green;
+and the LFO 1 and LFO 2 tabs carry a green dot, so an LFO on a tab that is not
+open shows too. Off, there is no green on the screen.
+
+The wave displays move like something growing. They follow the screen's refresh
+and every point eases toward where the table is, where it used to jump there
+twelve times a second; the wave at the morph position is one bright line that
+glides between the frames; under Life the frames in front hide the ones behind,
+so a busy table reads as one surface. A display asks to be painted only when
+its wave has moved a tenth of a pixel, so the three of them take a few percent
+of one core while Life plays. Level 1 goes 15% of the way to wherever the journey is and runs it at half
 speed; 5 goes all the way. It runs only while something sounds.
 
 A background thread makes the journey's keyframes one after another (six a
@@ -216,7 +232,9 @@ from there.
 --freeze-check` runs it in the real plug-in, `--life-probe` and
 `--life-harmonics` play any patch file with Life on and print how loud it stays
 and where each harmonic goes, `--life-knobs` where each knob went and how fast
-LFO 1 and 2 really ran, and `--marker-check` that the LFO Rate knob shows it.)
+LFO 1 and 2 really ran; `--marker-check` checks on the pixels of the real
+editor that everything Life moves is drawn in green and nothing else is, and
+`--wave-motion` measures how smoothly a wave display moves and what it costs.)
 
 **The keys** on screen are drawn from what the audio engine holds, not from what
 was asked of it: every source of notes (the host, a MIDI keyboard, the mouse, the

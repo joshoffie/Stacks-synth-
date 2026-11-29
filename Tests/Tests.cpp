@@ -1850,6 +1850,41 @@ static void testLife()
         CHECK (std::log2 (hiHome / loHome) < 0.85f && std::log2 (hi1 / lo1) < 0.5f);
     }
 
+    // An LFO's speed is no part of the journey. At level 5, far from home and played hard for ten minutes, an
+    // LFO stays within a tenth of its speed wherever its knob is set, slow or fast, and it does wobble.
+    {
+        float widest = 0.0f, narrowest = 1e9f;
+        for (float hz : { 0.05f, 0.3f, 2.0f, 12.0f })
+        {
+            Life l (7);
+            l.prepare (48000.0);
+            SynthParams q = base;
+            float lo = 1e9f, hi = 0.0f;
+            for (int block = 0; block < 60000; ++block)
+            {
+                q = base;
+                q.v[(int) P::lfo1_rate] = hz; q.v[(int) P::lfo2_rate] = hz;
+                if (block % 9 == 0) l.noteOn();
+                l.setJourney (true, 5000.0 + 0.1 * block, 200.0);
+                l.apply (q, 5, 512);
+                lo = juce::jmin (lo, q.get (P::lfo1_rate), q.get (P::lfo2_rate)); hi = juce::jmax (hi, q.get (P::lfo1_rate), q.get (P::lfo2_rate));
+            }
+            CHECK (hi / hz < 1.101f && hz / lo < 1.101f);
+            widest = juce::jmax (widest, hi / lo); narrowest = juce::jmin (narrowest, hi / lo);
+        }
+        std::printf ("  an LFO's speed at level 5, far into a journey: fastest over slowest between %.3f and %.3f whatever the knob is set to (a tenth either way would be 1.21)\n", narrowest, widest);
+        CHECK (narrowest > 1.08f);
+        float older[Life::kTargets] {};
+        for (auto& o : older) o = 0.3f;   // a hold from when the speed still travelled
+        Life l (9);
+        l.prepare (48000.0);
+        l.holdOffsets (older);
+        SynthParams q = base;
+        q.v[(int) P::lfo1_rate] = 2.0f;
+        l.apply (q, 5, 512, true);
+        CHECK (q.get (P::lfo1_rate) > 2.0f && q.get (P::lfo1_rate) < 2.0f * 1.101f);
+    }
+
     // Life reshapes the tables themselves. Off is the table exactly; each level reaches further; the
     // journey runs at half speed at 1 and full speed at 5, a little faster while it is played, and held it stands still.
     CHECK (Life::shapeAmount (0) == 0.0f && Life::shapeAmount (5) == 1.0f);
