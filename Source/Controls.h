@@ -81,6 +81,7 @@ public:
     void clearWritten();
     void setShowsLiveAlways (bool);                    // show the live marker even without modulation (Life moves this knob)
     int parameterIndex() const { return paramIndex; }
+    float liveShown() const noexcept { return liveNorm; }   // where the live marker is drawn, 0..1 of the knob's travel; -1 = none (for checks)
 
     void resized() override;
     void paint (juce::Graphics&) override;

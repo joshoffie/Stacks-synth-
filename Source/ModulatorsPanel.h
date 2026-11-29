@@ -64,7 +64,8 @@ private:
 // The modulators area: tabs for LFO 1-4, Mod Env and the other sources, each
 // with its controls, an Assign button and the list of its connections.
 class ModulatorsPanel : public juce::Component,
-                        private juce::ChangeListener
+                        private juce::ChangeListener,
+                        private juce::Timer
 {
 public:
     ModulatorsPanel (StacksAudioProcessor&);
@@ -87,6 +88,7 @@ private:
     friend class StacksAudioProcessorEditor;   // renderScreens walks the tabs
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshConnections(); }
+    void timerCallback() override;               // a knob Life is moving shows where the engine has it
     void showTab (int tab);
     void addVirtualTargetMenu();
 

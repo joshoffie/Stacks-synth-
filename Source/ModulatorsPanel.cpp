@@ -310,11 +310,29 @@ ModulatorsPanel::ModulatorsPanel (StacksAudioProcessor& p) : processor (p)
 
     processor.labBroadcaster.addChangeListener (this);
     showTab (TabLfo1);
+    startTimerHz (30);
 }
 
 ModulatorsPanel::~ModulatorsPanel()
 {
+    stopTimer();
     processor.labBroadcaster.removeChangeListener (this);
+}
+
+// Life moves the Rate of LFO 1 and 2 like the knobs of the main panel, and those show where the
+// engine has them: so do these. A tempo-synced LFO ignores its Rate, so nothing is shown on it.
+void ModulatorsPanel::timerCallback()
+{
+    refreshEnabled();
+    const bool lifeOn = ! processor.calmMode() && processor.audioRunning()
+                        && (int) processor.apvts.getRawParameterValue (paramId (P::life))->load() > 0;
+    for (auto& c : content)
+        if (auto* knob = dynamic_cast<ParamKnob*> (c.get()))
+        {
+            const bool moved = lifeOn && knob->isEnabled() && Life::isTarget (knob->parameterIndex());
+            knob->setShowsLiveAlways (moved);
+            if (moved) knob->setLiveValue (processor.liveValue (knob->parameterIndex()));
+        }
 }
 
 int ModulatorsPanel::currentSource() const

@@ -190,10 +190,12 @@ energy the table gives them and the fundamental a quarter of its share, so the
 note and its body stay; its phases spread its energy over the cycle, so it has
 no tall peaks for a saturator to squash; and each note is corrected for what its
 own low-pass lets through (`Tables::lifeLevel`). The knobs travel with the
-tables: each destination is also a setting of the eighteen knobs Life moves (the
+tables: each destination is also a setting of the nineteen knobs Life moves (the
 cutoff opened by up to an octave and a half and hardly ever closed, resonance,
-the Morphs, width, a little of the effects), reached while the table crosses
-over. Level 1 goes 15% of the way to wherever the journey is and runs it at half
+the Morphs, width, the speed of LFO 1 and 2, a little of the effects), reached
+while the table crosses over. A knob Life is moving shows a live marker where
+the engine has it, in the main panel and on the LFO tabs alike; the knob itself
+stays where the preset put it. Level 1 goes 15% of the way to wherever the journey is and runs it at half
 speed; 5 goes all the way. It runs only while something sounds.
 
 A background thread makes the journey's keyframes one after another (six a
@@ -213,7 +215,8 @@ from there.
 `Source/Life.cpp`; `StacksTests` "life" and "life shapes"; `StacksUiKit
 --freeze-check` runs it in the real plug-in, `--life-probe` and
 `--life-harmonics` play any patch file with Life on and print how loud it stays
-and where each harmonic goes.)
+and where each harmonic goes, `--life-knobs` where each knob went and how fast
+LFO 1 and 2 really ran, and `--marker-check` that the LFO Rate knob shows it.)
 
 **The keys** on screen are drawn from what the audio engine holds, not from what
 was asked of it: every source of notes (the host, a MIDI keyboard, the mouse, the

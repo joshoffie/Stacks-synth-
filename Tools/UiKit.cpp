@@ -803,6 +803,159 @@ static int lifeHarmonics (const juce::File& file, int level, int seconds, int no
     return 0;
 }
 
+// What Life does to each of its knobs on one patch: where the preset has it, and the lowest and
+// highest the engine had it over the run. For LFO 1 and 2 also the speed they actually ran at
+// (cycles counted from the LFO's own phase), so "the knob moved" and "the LFO sped up" are both measured.
+//   StacksUiKit --life-knobs <patch.json> [level 5] [seconds 180]
+static int lifeKnobs (const juce::File& file, int level, int seconds)
+{
+    using namespace stacks;
+    if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        return 2;
+    }
+    const auto patch = Patch::fromJson (file.loadFileAsString());
+    if (! patch) { std::printf ("not a patch: %s\n", file.getFullPathName().toRawUTF8()); return 2; }
+    const double sr = 48000.0;
+    const int block = 512, blocksPerSecond = (int) (sr / block);
+    auto p = std::make_unique<StacksAudioProcessor>();
+    p->setNonRealtime (true);
+    p->prepareToPlay (sr, block);
+    if (const auto seed = juce::SystemStats::getEnvironmentVariable ("STACKS_LIFE_SEED", {}); seed.isNotEmpty()) p->seedLife (seed.getLargeIntValue());
+    p->applyPatch (*patch);
+    if (auto* param = p->apvts.getParameter ("life")) param->setValueNotifyingHost (param->convertTo0to1 ((float) level));
+    std::vector<float> lowest ((size_t) kNumParams, 1.0e30f), highest ((size_t) kNumParams, -1.0e30f);
+    const int window = 5;   // seconds an LFO's speed is counted over
+    float prevPhase[2] = { 0.0f, 0.0f }, turned[2] = { 0.0f, 0.0f }, slowest[2] = { 1.0e30f, 1.0e30f }, fastest[2] = { 0.0f, 0.0f };
+    juce::AudioBuffer<float> buffer (2, block);
+    const int chord[3] = { 48, 55, 64 };
+    for (int s = 0; s < seconds; ++s)
+    {
+        for (int b = 0; b < blocksPerSecond; ++b)
+        {
+            juce::MidiBuffer midi;
+            const int at = s * blocksPerSecond + b, bar = 4 * blocksPerSecond;   // a chord every four seconds, held three and a half
+            if (at % bar == 0) for (int n : chord) midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+            if (at % bar == bar - blocksPerSecond / 2) for (int n : chord) midi.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+            buffer.clear();
+            p->processBlock (buffer, midi);
+            for (int i = 0; i < kNumParams; ++i)
+                if (Life::isTarget (i)) { const float v = p->liveValue (i); lowest[(size_t) i] = juce::jmin (lowest[(size_t) i], v); highest[(size_t) i] = juce::jmax (highest[(size_t) i], v); }
+            for (int k = 0; k < 2; ++k)
+            {
+                const float phase = p->lfoDisplayPhase (k);
+                float step = phase - prevPhase[k];
+                if (step < 0.0f) step += 1.0f;
+                if (at > 0) turned[k] += step;
+                prevPhase[k] = phase;
+            }
+        }
+        if ((s + 1) % window == 0)
+            for (int k = 0; k < 2; ++k)
+            {
+                const float hz = turned[k] / (float) window;
+                slowest[k] = juce::jmin (slowest[k], hz); fastest[k] = juce::jmax (fastest[k], hz);
+                turned[k] = 0.0f;
+            }
+    }
+    std::printf ("Life %d, %d seconds, %s\n", level, seconds, file.getFileName().toRawUTF8());
+    std::printf ("%-16s %10s %10s %10s\n", "knob", "preset", "lowest", "highest");
+    for (int i = 0; i < kNumParams; ++i)
+        if (Life::isTarget (i))
+            std::printf ("%-16s %10.3f %10.3f %10.3f\n", spec ((P) i).name, (double) patch->get ((P) i), (double) lowest[(size_t) i], (double) highest[(size_t) i]);
+    for (int k = 0; k < 2; ++k)
+        std::printf ("LFO %d ran at %.2f to %.2f Hz (counted over %d-second stretches; the preset says %.2f Hz, sync %d)\n", k + 1, (double) slowest[k], (double) fastest[k], window,
+                     (double) patch->get (lfoRateParam (k)), (int) patch->get (lfoSyncParam (k)));
+    return 0;
+}
+
+// A knob Life is moving has to show it, in the modulators area as in the main panel: the Rate knob
+// of LFO 1 carries a live marker where the engine has it while Life is on, and none when Life is
+// off or the LFO is tempo-synced (its Rate is ignored then).
+//   StacksUiKit --marker-check [picture.png]
+static int markerCheck (const juce::File& picture)
+{
+    using namespace stacks;
+    if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        return 2;
+    }
+    int failures = 0;
+    auto check = [&] (bool ok, const juce::String& what) { std::printf ("  %s  %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+    const double sr = 48000.0;
+    const int block = 512;
+    auto p = std::make_unique<StacksAudioProcessor>();
+    p->setNonRealtime (true);
+    p->prepareToPlay (sr, block);
+    p->seedLife (4242);
+    auto set = [&] (P param, float real) { if (auto* q = p->apvts.getParameter (paramId (param))) q->setValueNotifyingHost (q->convertTo0to1 (real)); };
+    set (P::lfo1_sync, 0.0f);
+    set (P::lfo1_rate, 2.0f);
+    set (P::life, 5.0f);
+    juce::AudioBuffer<float> buffer (2, block);
+    bool first = true;
+    auto blocks = [&] (int n)
+    {
+        for (int b = 0; b < n; ++b)
+        {
+            juce::MidiBuffer midi;
+            if (first) { midi.addEvent (juce::MidiMessage::noteOn (1, 48, 0.8f), 0); first = false; }
+            buffer.clear();
+            p->processBlock (buffer, midi);
+        }
+    };
+    blocks ((int) (60.0 * sr / block));   // a minute into the journey
+
+    StacksLookAndFeel lnf;
+    juce::LookAndFeel::setDefaultLookAndFeel (&lnf);
+    {
+        ModulatorsPanel panel (*p);
+        panel.setSize (900, SynthPanel::kModulatorsHeight);
+        auto pump = [&] { for (int i = 0; i < 12; ++i) { blocks (4); juce::MessageManager::getInstance()->runDispatchLoopUntil (40); } };
+        std::function<ParamKnob* (juce::Component&, int)> find = [&] (juce::Component& c, int index) -> ParamKnob*
+        {
+            if (auto* k = dynamic_cast<ParamKnob*> (&c); k != nullptr && k->parameterIndex() == index) return k;
+            for (auto* child : c.getChildren()) if (auto* k = find (*child, index)) return k;
+            return nullptr;
+        };
+        auto* rate = find (panel, (int) P::lfo1_rate);
+        auto* phase = find (panel, (int) P::lfo1_phase);
+        check (rate != nullptr && phase != nullptr, "the LFO 1 tab has its Rate and Phase knobs");
+        if (rate != nullptr && phase != nullptr)
+        {
+            const auto& range = paramRange ((int) P::lfo1_rate);
+            pump();
+            const float engine = p->liveValue ((int) P::lfo1_rate), shown = rate->liveShown();
+            const float own = range.convertTo0to1 (2.0f), where = range.convertTo0to1 (juce::jlimit (range.start, range.end, engine));
+            std::printf ("       the knob is set to 2.00 Hz (%.3f of its travel); the engine has it at %.2f Hz (%.3f); the marker is drawn at %.3f\n", (double) own, (double) engine, (double) where, (double) shown);
+            check (std::abs (where - own) > 0.01f, "with Life at 5 the engine has LFO 1's Rate somewhere other than the knob");
+            check (shown >= 0.0f && std::abs (shown - where) < 0.03f, "the Rate knob shows a live marker where the engine has it");
+            check (phase->liveShown() < 0.0f, "a knob Life does not move (Phase) shows no marker");
+            if (picture != juce::File())
+            {
+                const auto image = panel.createComponentSnapshot (panel.getLocalBounds(), true, 2.0f);
+                picture.deleteFile();
+                juce::FileOutputStream out (picture);
+                if (out.openedOk()) juce::PNGImageFormat().writeImageToStream (image, out);
+            }
+            set (P::lfo1_sync, 3.0f);
+            pump();
+            if (auto* r = find (panel, (int) P::lfo1_rate)) check (r->liveShown() < 0.0f, "a tempo-synced LFO ignores its Rate: no marker on it");
+            set (P::lfo1_sync, 0.0f);
+            pump();
+            if (auto* r = find (panel, (int) P::lfo1_rate)) check (r->liveShown() >= 0.0f, "back to Free: the marker is back");
+            set (P::life, 0.0f);
+            pump();
+            if (auto* r = find (panel, (int) P::lfo1_rate)) check (r->liveShown() < 0.0f, "Life off: no marker, the knob is the whole truth again");
+        }
+    }
+    juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    std::printf ("%s\n", failures == 0 ? "MARKER CHECK PASSED" : "MARKER CHECK FAILED");
+    return failures == 0 ? 0 : 1;
+}
+
 // The keys and the sound stay together: a key is drawn down exactly when the engine has it down, whatever
 // played it; no press is ever lost between the screen and the engine; no note goes on sounding once its key
 // is up; and keys that are down keep sounding through a new sound or the arpeggiator switching.
@@ -927,7 +1080,7 @@ static int keysCheck()
 
 int main (int argc, char** argv)
 {
-    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check"))
+    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check"))
     {
         std::printf ("usage: StacksUiKit <output directory> [scale] [preset.json]   (screens labeled with skin file names)\n"
                      "       StacksUiKit --export-skin <output directory> [scale]\n"
@@ -937,6 +1090,8 @@ int main (int argc, char** argv)
                      "       StacksUiKit --taste-check                        (a rating is part of the profile at once; needs CFFIXED_USER_HOME set to an empty folder)\n"
                      "       StacksUiKit --freeze-check                       (Life makes new shapes, Freeze holds and restores them; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --keys-check                         (the on-screen keys and the sound stay together; needs CFFIXED_USER_HOME too)\n"
+                     "       StacksUiKit --marker-check [picture.png]         (a knob Life moves shows where the engine has it, in the modulators area too; needs CFFIXED_USER_HOME too)\n"
+                     "       StacksUiKit --life-knobs <patch.json> [level] [seconds]                      (where Life takes each of its knobs, and how fast LFO 1 and 2 really ran; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-probe <patch.json> [level] [seconds] [freeze at second]   (how loud and bright a patch stays with Life on; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-harmonics <patch.json> [level] [seconds] [note]           (where Life takes each harmonic of a held note; needs CFFIXED_USER_HOME too)\n");
         return 2;
@@ -953,6 +1108,11 @@ int main (int argc, char** argv)
     if (juce::String (argv[1]) == "--life-harmonics" && argc > 2)
         return lifeHarmonics (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
                               argc > 4 ? juce::String (argv[4]).getIntValue() : 40, argc > 5 ? juce::String (argv[5]).getIntValue() : 48);
+    if (juce::String (argv[1]) == "--marker-check")
+        return markerCheck (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File());
+    if (juce::String (argv[1]) == "--life-knobs" && argc > 2)
+        return lifeKnobs (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
+                          argc > 4 ? juce::String (argv[4]).getIntValue() : 180);
     if (juce::String (argv[1]) == "--life-probe" && argc > 2)
         return lifeProbe (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
                           argc > 4 ? juce::String (argv[4]).getIntValue() : 120, argc > 5 ? juce::String (argv[5]).getIntValue() : 0);
