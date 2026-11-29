@@ -145,7 +145,7 @@ void Tables::buildMips (const float* cycle, float* dst, bool normalise)
 
 namespace
 {
-    // What one Life idea does to a table's harmonics.
+    // What one of a table's three built-in Life variants does to its harmonics.
     struct LifeIdea
     {
         float tilt = 0.0f;                                // nepers per octave
@@ -154,7 +154,6 @@ namespace
         float even = 0.0f;                                // the even harmonics, nepers
         float scatter = 0.5f, turn = 1.3f;                // each harmonic a little up or down, and turned in phase (radians)
         float fresh = 0.12f;                              // faint new harmonics low down, so even a pure sine has a shape to drift into
-        float bumpAt = 0.0f, bumpWidth = 1.0f, bumpHeight = 0.0f;   // a formant: octaves above the fundamental, octaves wide, nepers (0 = none)
         uint32_t salt = 0;
     };
 
@@ -167,109 +166,278 @@ namespace
 
     LifeIdea lifeIdea (uint32_t id) noexcept
     {
+        // The three every table is built with: a tilt, a ripple, how far the even harmonics move.
+        static const float tilt[Tables::kLifeVariants]   = { 0.26f, -0.32f, 0.04f };
+        static const float ripple[Tables::kLifeVariants] = { 0.45f, 0.7f, 1.1f };
+        static const float start[Tables::kLifeVariants]  = { 0.3f, 2.1f, 4.0f };
+        static const float even[Tables::kLifeVariants]   = { -0.2f, 0.8f, -1.0f };
         LifeIdea d;
         d.salt = id;
-        if (id < (uint32_t) Tables::kLifeVariants)
-        {
-            // The three every table is built with: a tilt, a ripple, how far the even harmonics move.
-            static const float tilt[Tables::kLifeVariants]   = { 0.26f, -0.32f, 0.04f };
-            static const float ripple[Tables::kLifeVariants] = { 0.45f, 0.7f, 1.1f };
-            static const float start[Tables::kLifeVariants]  = { 0.3f, 2.1f, 4.0f };
-            static const float even[Tables::kLifeVariants]   = { -0.2f, 0.8f, -1.0f };
-            d.tilt = tilt[id]; d.rippleRate = ripple[id]; d.rippleStart = start[id]; d.even = even[id];
-            return d;
-        }
-        // Any other number: every trait drawn from the number itself, so no two are alike
-        // and the same number is the same shape on any table, on any day.
-        auto u = [id] (uint32_t n) { return 0.5f * (lifeHash (n * 7919u + 1u, id ^ 0x9e3779b9u) + 1.0f); };   // 0..1
-        d.tilt        = -0.34f + 0.64f * u (1);
-        d.rippleDepth = 0.7f + 0.65f * u (2);
-        d.rippleRate  = 0.35f + 0.9f * u (3);
-        d.rippleStart = juce::MathConstants<float>::twoPi * u (4);
-        d.slide       = -0.9f + 1.8f * u (5);
-        d.even        = -1.0f + 1.9f * u (6);
-        d.scatter     = 0.3f + 0.35f * u (7);
-        d.turn        = 0.8f + 0.8f * u (8);
-        d.fresh       = 0.06f + 0.1f * u (9);
-        if (u (10) < 0.6f)   // most carry a formant somewhere between the 2nd and the 40th harmonic; one in four of those is a dip
-        {
-            d.bumpAt     = 1.0f + 4.3f * u (11);
-            d.bumpWidth  = 0.35f + 0.45f * u (12);
-            d.bumpHeight = (0.6f + 0.8f * u (13)) * (u (14) < 0.25f ? -1.0f : 1.0f);
-        }
+        id = juce::jmin (id, (uint32_t) Tables::kLifeVariants - 1u);
+        d.tilt = tilt[id]; d.rippleRate = ripple[id]; d.rippleStart = start[id]; d.even = even[id];
         return d;
+    }
+
+    // One of the three built-in variants: the table's harmonics reshaped the way `idea` (0..2) says.
+    void buildFixedVariant (const float* base, int frames, uint32_t idea, float* dst)
+    {
+        using T = Tables;
+        static thread_local std::unique_ptr<juce::dsp::FFT> fft;
+        if (fft == nullptr)
+            fft = std::make_unique<juce::dsp::FFT> (11);
+        std::vector<float> spectrum ((size_t) T::kSize * 2), cycle ((size_t) T::kSize);
+        const auto d = lifeIdea (idea);
+
+        for (int f = 0; f < frames; ++f)
+        {
+            const float* src = base + ((size_t) f * T::kLevels) * T::kStride;   // level 0: the full-band cycle
+            std::fill (spectrum.begin(), spectrum.end(), 0.0f);
+            double baseSq = 0.0;
+            for (int i = 0; i < T::kSize; ++i) { spectrum[(size_t) i] = src[i]; baseSq += (double) src[i] * src[i]; }
+            fft->performRealOnlyForwardTransform (spectrum.data(), true);
+            const float fundamental = std::hypot (spectrum[2], spectrum[3]);
+            double restBefore = 0.0;
+            for (int k = 2; k < T::kSize / 2; ++k) restBefore += (double) spectrum[(size_t) k * 2] * spectrum[(size_t) k * 2] + (double) spectrum[(size_t) k * 2 + 1] * spectrum[(size_t) k * 2 + 1];
+            const float frameTurn = d.slide * (float) f / (float) juce::jmax (1, frames - 1);   // the ripple slides a little along the table
+            for (int k = 1; k < T::kSize / 2; ++k)
+            {
+                const float octave = std::log2 ((float) k);
+                float nepers = d.tilt * octave
+                             + d.rippleDepth * std::sin (juce::MathConstants<float>::twoPi * (octave * d.rippleRate + frameTurn) + d.rippleStart)   // up to 10 dB either way
+                             + (k % 2 == 0 ? d.even : 0.0f)
+                             + d.scatter * lifeHash ((uint32_t) k, d.salt);
+                if (k == 1) nepers *= 0.25f;   // the fundamental holds the note: it barely moves
+                const float gain = std::exp (nepers);
+                const float theta = (k == 1 ? 0.15f : d.turn) * lifeHash ((uint32_t) k, d.salt + 17u);
+                const float c = std::cos (theta) * gain, sn = std::sin (theta) * gain;
+                float re = spectrum[(size_t) k * 2], im = spectrum[(size_t) k * 2 + 1];
+                if (k >= 2 && k <= 8) im += fundamental * d.fresh / (float) k * (0.5f + 0.5f * lifeHash ((uint32_t) k, d.salt + 31u));
+                spectrum[(size_t) k * 2]     = re * c - im * sn;
+                spectrum[(size_t) k * 2 + 1] = re * sn + im * c;
+            }
+            spectrum[0] = spectrum[1] = 0.0f;
+            // The body stays: however the harmonics were reshaped, the fundamental's share of the
+            // sound ends within kBodyDb of where the table has it, so a shape never thins a bass
+            // out or buries a bright table under its own fundamental.
+            {
+                constexpr double kBodyDb = 6.0;
+                const double oneBefore = (double) fundamental * fundamental;
+                const double oneAfter = (double) spectrum[2] * spectrum[2] + (double) spectrum[3] * spectrum[3];
+                double restAfter = 0.0;
+                for (int k = 2; k < T::kSize / 2; ++k) restAfter += (double) spectrum[(size_t) k * 2] * spectrum[(size_t) k * 2] + (double) spectrum[(size_t) k * 2 + 1] * spectrum[(size_t) k * 2 + 1];
+                const double shareBefore = oneBefore / (oneBefore + restBefore + 1.0e-30), shareAfter = oneAfter / (oneAfter + restAfter + 1.0e-30);
+                if (shareBefore > 1.0e-4 && oneAfter > 0.0 && restAfter > 0.0)
+                {
+                    const double lowest = shareBefore * std::pow (10.0, -kBodyDb / 10.0), highest = std::min (0.9999, shareBefore * std::pow (10.0, kBodyDb / 10.0));
+                    const double wanted = juce::jlimit (lowest, std::max (lowest, highest), shareAfter);
+                    if (wanted != shareAfter)
+                    {
+                        const float g = (float) std::sqrt (oneAfter * (1.0 - wanted) / (wanted * restAfter));
+                        for (int k = 2; k < T::kSize / 2; ++k) { spectrum[(size_t) k * 2] *= g; spectrum[(size_t) k * 2 + 1] *= g; }
+                    }
+                }
+            }
+            fft->performRealOnlyInverseTransform (spectrum.data());
+            double sq = 0.0;
+            for (int i = 0; i < T::kSize; ++i) sq += (double) spectrum[(size_t) i] * spectrum[(size_t) i];
+            const float match = sq > 1.0e-12 ? (float) std::sqrt (baseSq / sq) : 1.0f;   // as loud as the frame it came from
+            for (int i = 0; i < T::kSize; ++i) cycle[(size_t) i] = spectrum[(size_t) i] * match;
+            T::buildMips (cycle.data(), dst + ((size_t) f * T::kLevels) * T::kStride, false);
+        }
+    }
+
+    //==========================================================================
+    // The walk: where a table's harmonics have drifted to at one moment. Every
+    // harmonic has its own slow rise and fall and its own turning phase, two
+    // formants wander up and down the series and come and go, the even
+    // harmonics breathe against the odd ones. Nothing in it repeats and no two
+    // harmonics move together, so the wave never sweeps from one shape to
+    // another: it is always a little somewhere new. Moments a keyframe apart
+    // are close enough that a straight blend between them is the walk itself.
+    float walkHash (uint32_t stream, uint32_t i) noexcept   // -1..1
+    {
+        uint32_t x = stream * 0x9e3779b1u + i * 0x85ebca6bu + 0x27d4eb2fu;
+        x ^= x >> 15; x *= 0x2c1b3c6dU; x ^= x >> 12; x *= 0x297a2d39U; x ^= x >> 15;
+        return (float) (x & 0xffffffU) / 8388608.0f - 1.0f;
+    }
+
+    // Smooth noise for one stream at walk time `w` (seconds): random values `period`
+    // apart, joined by a curve that goes through them without pausing. About -1..1.
+    float walkNoise (uint32_t stream, double w, double period) noexcept
+    {
+        const double x = w / period + 0.5 * (1.0 + (double) walkHash (stream, 0x5bd1e995u));   // every stream's values fall at their own moments
+        const double fl = std::floor (x);
+        const auto i = (uint32_t) (int64_t) fl;
+        const float t = (float) (x - fl);
+        const float p0 = walkHash (stream, i - 1u), p1 = walkHash (stream, i), p2 = walkHash (stream, i + 1u), p3 = walkHash (stream, i + 2u);
+        return p1 + 0.5f * t * (p2 - p0 + t * (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3 + t * (3.0f * (p1 - p2) + p3 - p0)));
+    }
+
+    float walk01 (uint32_t stream) noexcept   { return 0.5f * (1.0f + walkHash (stream, 0x1b873593u)); }   // a fixed 0..1 per stream
+
+    enum WalkStream : uint32_t { wsGainSlow = 1u << 12, wsGainFast = 2u << 12, wsPhase = 3u << 12, wsFresh = 4u << 12, wsGlobal = 5u << 12 };
+
+    // A keyframe of the walk for one table: [frame][level][kStride] into dst.
+    void buildWalk (const float* base, int frames, uint32_t key, float* dst, Tables::WalkSource* kept)
+    {
+        using T = Tables;
+        constexpr int half = T::kSize / 2;
+        static thread_local std::unique_ptr<juce::dsp::FFT> fft;
+        if (fft == nullptr)
+            fft = std::make_unique<juce::dsp::FFT> (11);
+
+        // The table's own harmonics, per frame: bins 0 .. half as (re, im). Kept by whoever makes many keyframes of one table.
+        T::WalkSource local;
+        auto& source = kept != nullptr ? *kept : local;
+        const size_t perFrame = (size_t) (half + 1) * 2;
+        if (source.base != base || source.frames != frames || source.spectra.size() != (size_t) frames * perFrame)
+        {
+            source.base = base;
+            source.frames = frames;
+            source.spectra.assign ((size_t) frames * perFrame, 0.0f);
+            std::vector<float> spectrum ((size_t) T::kSize * 2);
+            for (int f = 0; f < frames; ++f)
+            {
+                const float* src = base + ((size_t) f * T::kLevels) * T::kStride;
+                std::fill (spectrum.begin(), spectrum.end(), 0.0f);
+                std::copy (src, src + T::kSize, spectrum.begin());
+                fft->performRealOnlyForwardTransform (spectrum.data(), true);
+                std::copy (spectrum.begin(), spectrum.begin() + (std::ptrdiff_t) perFrame, source.spectra.begin() + (std::ptrdiff_t) ((size_t) f * perFrame));
+            }
+        }
+
+        // Where every harmonic is at this moment: a gain and a turn each (the same for every frame).
+        const double w = (double) key * T::walkStep (frames);
+        static thread_local std::vector<float> mulRe, mulIm, fresh;
+        constexpr int kFresh = 32;   // the harmonics that can appear where the table has none
+        mulRe.assign ((size_t) half, 0.0f); mulIm.assign ((size_t) half, 0.0f); fresh.assign ((size_t) kFresh + 1, 0.0f);
+        const float tilt = 0.12f * walkNoise (wsGlobal + 1u, w, 16.0);                         // nepers per octave: a little, a tilt reads as a filter
+        const float even = 0.8f * walkNoise (wsGlobal + 2u, w, 10.0);                          // the even harmonics against the odd
+        struct Formant { float at, width, height; } formants[2];
+        for (uint32_t j = 0; j < 2; ++j)
+        {
+            const float c = juce::jlimit (0.0f, 1.0f, 0.5f + 0.5f * walkNoise (wsGlobal + 10u + j, w, j == 0 ? 13.0 : 17.0));
+            formants[j].at = 0.7f + 4.6f * c * c;                                              // octaves above the fundamental: more of its time low down, where it is heard through a closed filter
+            formants[j].width = 0.45f + 0.3f * juce::jlimit (0.0f, 1.0f, 0.5f + 0.5f * walkNoise (wsGlobal + 20u + j, w, j == 0 ? 20.0 : 23.0));
+            formants[j].height = (j == 0 ? 1.3f : 1.1f) * walkNoise (wsGlobal + 30u + j, w, j == 0 ? 8.0 : 11.0);   // through nothing: it comes and goes, a peak or a dip
+        }
+        for (int k = 1; k < half; ++k)
+        {
+            const auto ku = (uint32_t) k;
+            const float octave = std::log2 ((float) k);
+            float nepers = 0.85f * walkNoise (wsGainSlow + ku, w, 7.0 + 6.0 * (double) walk01 (wsGainSlow + ku))    // a slow rise and fall of its own
+                         + 0.35f * walkNoise (wsGainFast + ku, w, 1.6 + 1.6 * (double) walk01 (wsGainFast + ku))    // and a quicker flutter on top
+                         + tilt * octave
+                         + (k % 2 == 0 ? even : 0.0f);
+            for (const auto& fm : formants)
+            {
+                const float x = (octave - fm.at) / fm.width;
+                nepers += fm.height * std::exp (-0.5f * x * x);
+            }
+            nepers = 1.6f * std::tanh (nepers / 1.6f);     // never past 14 dB either way
+            if (k == 1) nepers *= 0.25f;                   // the fundamental holds the note: it barely moves
+            const float gain = std::exp (nepers);
+            const float theta = (k == 1 ? 0.15f : 1.0f) * walkNoise (wsPhase + ku, w, 5.0 + 6.0 * (double) walk01 (wsPhase + ku));
+            mulRe[(size_t) k] = std::cos (theta) * gain;
+            mulIm[(size_t) k] = std::sin (theta) * gain;
+            // New harmonics that come and go, each when it likes: a table with little above its fundamental (a sine,
+            // a soft saw) has nothing there to reshape, so its drift is these. Up to about -12 dB for the second,
+            // falling away above; on a table that is rich already they are one more small push.
+            if (k >= 2 && k <= kFresh)
+                fresh[(size_t) k] = 0.6f * std::pow ((float) k, -1.2f) * juce::jmax (0.0f, 0.25f + 0.75f * walkNoise (wsFresh + ku, w, 5.0 + 4.0 * (double) walk01 (wsFresh + ku)));
+        }
+
+        // How loud a set of harmonics is where it counts: the low ones in full, the high ones less
+        // (they are what a filter takes and what the ear weighs least), so the level a sound is
+        // heard at stays put while its harmonics trade places.
+        static thread_local std::vector<float> weight;
+        if (weight.size() != (size_t) half)
+        {
+            weight.assign ((size_t) half, 0.0f);
+            for (int k = 1; k < half; ++k) weight[(size_t) k] = 1.0f / (1.0f + ((float) k / 6.0f) * ((float) k / 6.0f));
+        }
+
+        std::vector<float> shaped (perFrame), work ((size_t) T::kSize * 2);
+        for (int f = 0; f < frames; ++f)
+        {
+            const float* src = source.spectra.data() + (size_t) f * perFrame;
+            const float fundamental = std::hypot (src[2], src[3]);
+            double heardBefore = 0.0, allBefore = 0.0, heardAfter = 0.0, allAfter = 0.0;
+            double size = 0.0;
+            for (int k = 1; k < half; ++k) size += (double) src[(size_t) k * 2] * src[(size_t) k * 2] + (double) src[(size_t) k * 2 + 1] * src[(size_t) k * 2 + 1];
+            const float whole = (float) std::sqrt (size);   // how big the frame is: what a new harmonic is measured against
+            shaped[0] = shaped[1] = 0.0f;
+            shaped[(size_t) half * 2] = shaped[(size_t) half * 2 + 1] = 0.0f;
+            for (int k = 1; k < half; ++k)
+            {
+                const float re = src[(size_t) k * 2];
+                float im = src[(size_t) k * 2 + 1];
+                const double before = (double) re * re + (double) im * im;
+                heardBefore += before * weight[(size_t) k]; allBefore += before;
+                if (k >= 2 && k <= kFresh) im += whole * fresh[(size_t) k];
+                shaped[(size_t) k * 2]     = re * mulRe[(size_t) k] - im * mulIm[(size_t) k];
+                shaped[(size_t) k * 2 + 1] = re * mulIm[(size_t) k] + im * mulRe[(size_t) k];
+            }
+            // The body stays: the fundamental's share of the sound ends within kBodyDb of where the table has it.
+            {
+                constexpr double kBodyDb = 4.0;
+                const double oneBefore = (double) fundamental * fundamental, restBefore = allBefore - oneBefore;
+                const double oneAfter = (double) shaped[2] * shaped[2] + (double) shaped[3] * shaped[3];
+                double restAfter = 0.0;
+                for (int k = 2; k < half; ++k) restAfter += (double) shaped[(size_t) k * 2] * shaped[(size_t) k * 2] + (double) shaped[(size_t) k * 2 + 1] * shaped[(size_t) k * 2 + 1];
+                const double shareBefore = oneBefore / (oneBefore + restBefore + 1.0e-30), shareAfter = oneAfter / (oneAfter + restAfter + 1.0e-30);
+                if (shareBefore > 1.0e-4 && oneAfter > 0.0 && restAfter > 0.0)
+                {
+                    const double lowest = shareBefore * std::pow (10.0, -kBodyDb / 10.0), highest = std::min (0.9999, shareBefore * std::pow (10.0, kBodyDb / 10.0));
+                    const double wanted = juce::jlimit (lowest, std::max (lowest, highest), shareAfter);
+                    if (wanted != shareAfter)
+                    {
+                        const float g = (float) std::sqrt (oneAfter * (1.0 - wanted) / (wanted * restAfter));
+                        for (int k = 2; k < half; ++k) { shaped[(size_t) k * 2] *= g; shaped[(size_t) k * 2 + 1] *= g; }
+                    }
+                }
+            }
+            for (int k = 1; k < half; ++k)
+            {
+                const double after = (double) shaped[(size_t) k * 2] * shaped[(size_t) k * 2] + (double) shaped[(size_t) k * 2 + 1] * shaped[(size_t) k * 2 + 1];
+                heardAfter += after * weight[(size_t) k]; allAfter += after;
+            }
+            // As loud as the frame it came from where it is heard, and never more than 3 dB away from it over the whole band.
+            double match = heardAfter > 1.0e-18 ? std::sqrt (heardBefore / heardAfter) : 1.0;
+            if (allAfter > 1.0e-18 && allBefore > 1.0e-18)
+            {
+                const double band = match * std::sqrt (allAfter / allBefore);
+                match *= juce::jlimit (0.708, 1.413, band) / band;
+            }
+            for (auto& v : shaped) v *= (float) match;
+
+            // Band-limited copies, straight from the harmonics.
+            float* out = dst + ((size_t) f * T::kLevels) * T::kStride;
+            for (int level = 0; level < T::kLevels; ++level)
+            {
+                const int maxHarmonic = juce::jmin (half - 1, half >> level);
+                std::fill (work.begin(), work.end(), 0.0f);
+                std::copy (shaped.begin(), shaped.begin() + (std::ptrdiff_t) ((size_t) (maxHarmonic + 1) * 2), work.begin());
+                fft->performRealOnlyInverseTransform (work.data());
+                float* o = out + (size_t) level * T::kStride;
+                std::copy (work.begin(), work.begin() + T::kSize, o);
+                o[T::kSize] = o[0];
+            }
+        }
     }
 }
 
-void Tables::buildVariant (const float* base, int frames, uint32_t idea, float* dst)
+double Tables::walkStep (int frames) noexcept
 {
-    static thread_local std::unique_ptr<juce::dsp::FFT> fft;
-    if (fft == nullptr)
-        fft = std::make_unique<juce::dsp::FFT> (11);
-    std::vector<float> spectrum ((size_t) kSize * 2), cycle ((size_t) kSize);
-    const auto d = lifeIdea (idea);
+    return frames <= 16 ? 1.0 / 6.0 : frames <= 32 ? 0.25 : 0.4;   // a big table takes longer to make: fewer, wider steps
+}
 
-    for (int f = 0; f < frames; ++f)
-    {
-        const float* src = base + ((size_t) f * kLevels) * kStride;   // level 0: the full-band cycle
-        std::fill (spectrum.begin(), spectrum.end(), 0.0f);
-        double baseSq = 0.0;
-        for (int i = 0; i < kSize; ++i) { spectrum[(size_t) i] = src[i]; baseSq += (double) src[i] * src[i]; }
-        fft->performRealOnlyForwardTransform (spectrum.data(), true);
-        const float fundamental = std::hypot (spectrum[2], spectrum[3]);
-        double restBefore = 0.0;
-        for (int k = 2; k < kSize / 2; ++k) restBefore += (double) spectrum[(size_t) k * 2] * spectrum[(size_t) k * 2] + (double) spectrum[(size_t) k * 2 + 1] * spectrum[(size_t) k * 2 + 1];
-        const float frameTurn = d.slide * (float) f / (float) juce::jmax (1, frames - 1);   // the ripple slides a little along the table
-        for (int k = 1; k < kSize / 2; ++k)
-        {
-            const float octave = std::log2 ((float) k);
-            float nepers = d.tilt * octave
-                         + d.rippleDepth * std::sin (juce::MathConstants<float>::twoPi * (octave * d.rippleRate + frameTurn) + d.rippleStart)   // up to 10 dB either way
-                         + (k % 2 == 0 ? d.even : 0.0f)
-                         + d.scatter * lifeHash ((uint32_t) k, d.salt);
-            if (d.bumpHeight != 0.0f)
-            {
-                const float x = (octave - d.bumpAt) / d.bumpWidth;
-                nepers += d.bumpHeight * std::exp (-0.5f * x * x);
-            }
-            if (k == 1) nepers *= 0.25f;   // the fundamental holds the note: it barely moves
-            const float gain = std::exp (nepers);
-            const float theta = (k == 1 ? 0.15f : d.turn) * lifeHash ((uint32_t) k, d.salt + 17u);
-            const float c = std::cos (theta) * gain, sn = std::sin (theta) * gain;
-            float re = spectrum[(size_t) k * 2], im = spectrum[(size_t) k * 2 + 1];
-            if (k >= 2 && k <= 8) im += fundamental * d.fresh / (float) k * (0.5f + 0.5f * lifeHash ((uint32_t) k, d.salt + 31u));
-            spectrum[(size_t) k * 2]     = re * c - im * sn;
-            spectrum[(size_t) k * 2 + 1] = re * sn + im * c;
-        }
-        spectrum[0] = spectrum[1] = 0.0f;
-        // The body stays: however the harmonics were reshaped, the fundamental's share of the
-        // sound ends within kBodyDb of where the table has it, so a shape never thins a bass
-        // out or buries a bright table under its own fundamental.
-        {
-            constexpr double kBodyDb = 6.0;
-            const double oneBefore = (double) fundamental * fundamental;
-            const double oneAfter = (double) spectrum[2] * spectrum[2] + (double) spectrum[3] * spectrum[3];
-            double restAfter = 0.0;
-            for (int k = 2; k < kSize / 2; ++k) restAfter += (double) spectrum[(size_t) k * 2] * spectrum[(size_t) k * 2] + (double) spectrum[(size_t) k * 2 + 1] * spectrum[(size_t) k * 2 + 1];
-            const double shareBefore = oneBefore / (oneBefore + restBefore + 1.0e-30), shareAfter = oneAfter / (oneAfter + restAfter + 1.0e-30);
-            if (shareBefore > 1.0e-4 && oneAfter > 0.0 && restAfter > 0.0)
-            {
-                const double lowest = shareBefore * std::pow (10.0, -kBodyDb / 10.0), highest = std::min (0.9999, shareBefore * std::pow (10.0, kBodyDb / 10.0));
-                const double wanted = juce::jlimit (lowest, std::max (lowest, highest), shareAfter);
-                if (wanted != shareAfter)
-                {
-                    const float g = (float) std::sqrt (oneAfter * (1.0 - wanted) / (wanted * restAfter));
-                    for (int k = 2; k < kSize / 2; ++k) { spectrum[(size_t) k * 2] *= g; spectrum[(size_t) k * 2 + 1] *= g; }
-                }
-            }
-        }
-        fft->performRealOnlyInverseTransform (spectrum.data());
-        double sq = 0.0;
-        for (int i = 0; i < kSize; ++i) sq += (double) spectrum[(size_t) i] * spectrum[(size_t) i];
-        const float match = sq > 1.0e-12 ? (float) std::sqrt (baseSq / sq) : 1.0f;   // as loud as the frame it came from
-        for (int i = 0; i < kSize; ++i) cycle[(size_t) i] = spectrum[(size_t) i] * match;
-        buildMips (cycle.data(), dst + ((size_t) f * kLevels) * kStride, false);
-    }
+void Tables::buildVariant (const float* base, int frames, uint32_t idea, float* dst, WalkSource* kept)
+{
+    if (idea < (uint32_t) kLifeVariants)
+        buildFixedVariant (base, frames, idea, dst);
+    else
+        buildWalk (base, frames, idea, dst, kept);
 }
 
 void Tables::buildLife (const float* base, int frames, std::vector<float>& life)

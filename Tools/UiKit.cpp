@@ -426,30 +426,54 @@ namespace
         };
         auto apart = [] (const std::vector<float>& x, const std::vector<float>& y) { float d = 0.0f; for (size_t i = 0; i < x.size() && i < y.size(); ++i) d = juce::jmax (d, std::abs (x[i] - y[i])); return d; };
 
+        // the same with nobody playing: what a project does between loading and its first note
+        auto idle = [&] (StacksAudioProcessor& p, int blocks)
+        {
+            for (int b = 0; b < blocks; ++b)
+            {
+                juce::MidiBuffer midi;
+                buffer.clear();
+                p.processBlock (buffer, midi);
+                juce::Thread::sleep (1);
+            }
+        };
+        // where Life has every knob it moves, as the knobs show it
+        auto knobs = [] (const StacksAudioProcessor& p)
+        {
+            std::vector<float> v;
+            for (int i = 0; i < kNumParams; ++i)
+                if (Life::isTarget (i)) { const auto& r = paramRange (i); v.push_back (r.convertTo0to1 (juce::jlimit (r.start, r.end, p.liveValue (i)))); }
+            return v;
+        };
+
         auto a = make();
         setParam (*a, "oscA_wave", (float) sawIndex);
         setParam (*a, "life", 5.0f);
+        run (*a, 20);
+        juce::Thread::sleep (250);   // the maker looks up within a fifth of a second of Life coming on; this check runs faster than the clock
         run (*a, 300);
         const auto early = wave (*a);
-        const float startedAt = a->lifeShapePosition (0);
+        const uint32_t earlyKey = a->lifeShown (0).idea[0];
         run (*a, 2200);   // about 25 seconds of playing
         const auto shown = a->lifeShown (0);
         check (a->lifeShapeAmount() > 0.99f, "Life 5 reshapes the tables all the way");
-        check (shown.idea[0] >= LifeShapes::kFixed && shown.idea[1] >= LifeShapes::kFixed && shown.made[0] != nullptr && shown.made[1] != nullptr,
-               "after 25 seconds of playing, oscillator A sits between two shapes made while it played (ideas " + juce::String ((juce::int64) shown.idea[0]) + " and " + juce::String ((juce::int64) shown.idea[1]) + ")");
-        check (std::abs (a->lifeShapePosition (0) - startedAt) > 2.0f && apart (wave (*a), early) > 0.05f, "and the wave is not the one it was (" + juce::String (a->lifeShapePosition (0) - startedAt, 1) + " shapes on)");
+        check (shown.idea[0] != LifeShapes::kNone && shown.idea[1] == shown.idea[0] + 1u && shown.made[0] != nullptr && shown.made[1] != nullptr,
+               "after 25 seconds of playing, oscillator A sits between two neighbouring keyframes of its drift, made while it played (" + juce::String ((juce::int64) shown.idea[0]) + " and " + juce::String ((juce::int64) shown.idea[1]) + ")");
+        check (earlyKey != LifeShapes::kNone && shown.idea[0] - earlyKey > 60u && apart (wave (*a), early) > 0.05f,
+               "and the wave is not the one it was (" + juce::String ((juce::int64) (shown.idea[0] - earlyKey)) + " keyframes on)");
 
         const auto justBefore = wave (*a);
         a->setLifeFrozen (true);
         run (*a, 6);
         const auto frozen = wave (*a);
         const float frozenAt = a->lifeShapePosition (0);
-        const float morphHeld = a->liveValue ((int) P::oscA_morph);
+        const uint32_t frozenKey = a->lifeShown (0).idea[0];
+        const auto knobsHeld = knobs (*a);
         check (a->lifeFrozen(), "Freeze is on");
         check (apart (frozen, justBefore) < 0.03f, "freezing does not jump: the held wave is the one that was sounding (apart by " + juce::String (apart (frozen, justBefore), 4) + ")");
         run (*a, 1500);   // sixteen more seconds of playing
-        check (a->lifeShapePosition (0) == frozenAt && apart (wave (*a), frozen) < 1.0e-6f, "sixteen seconds of playing later the wave has not moved at all");
-        check (std::abs (a->liveValue ((int) P::oscA_morph) - morphHeld) < 1.0e-4f, "A's Morph stays where it was caught");
+        check (std::abs (a->lifeShapePosition (0) - frozenAt) < 1.0e-6f && apart (wave (*a), frozen) < 1.0e-6f, "sixteen seconds of playing later the wave has not moved at all");
+        check (apart (knobs (*a), knobsHeld) < 1.0e-5f, "and neither has any knob Life moves: the cutoff, the envelope, the mixes all stay where they were caught (furthest " + juce::String (apart (knobs (*a), knobsHeld), 6) + " of a knob's travel)");
 
         juce::MemoryBlock saved;
         a->getStateInformation (saved);
@@ -459,13 +483,14 @@ namespace
         double arrivedMs = -1.0;
         for (int i = 0; i < 400 && arrivedMs < 0.0; ++i)
         {
-            run (*b, 1);
+            idle (*b, 1);
             if (apart (wave (*b), frozen) < 1.0e-5f) arrivedMs = juce::Time::getMillisecondCounterHiRes() - loadedAt;
         }
-        check (arrivedMs >= 0.0 && arrivedMs < 100.0, "a saved project has its frozen wave sounding " + juce::String (arrivedMs, 0) + " ms after it loads");
+        check (arrivedMs >= 0.0 && arrivedMs < 100.0, "a saved project has its frozen wave ready " + juce::String ((int) std::lround (arrivedMs)) + " ms after it loads, before a note is played");
         run (*b, 300);
         check (b->lifeFrozen(), "a saved project comes back frozen");
         check (apart (wave (*b), frozen) < 1.0e-5f, "with the same wave, in another copy (apart by " + juce::String (apart (wave (*b), frozen), 7) + ")");
+        check (apart (knobs (*b), knobsHeld) < 1.0e-4f, "and the same knobs (furthest " + juce::String (apart (knobs (*b), knobsHeld), 6) + " of a knob's travel)");
         setParam (*b, "life", 0.0f);
         run (*b, 60);
         check (b->lifeShapeAmount() == 0.0f, "Life off: the table exactly");
@@ -485,17 +510,270 @@ namespace
         other.set (P::oscA_wave, (float) sawIndex);
         c->applyPatch (other);
         run (*c, 400);
-        check (! c->lifeFrozen() && std::abs (c->lifeShapePosition (0) - frozenAt) > 0.05f, "a sound without a hold lets the tables move again");
+        check (! c->lifeFrozen() && c->lifeShown (0).idea[0] != frozenKey, "a sound without a hold lets the tables move again");
 
         a->setLifeFrozen (false);
         run (*a, 1);
         const auto released = wave (*a);
         check (! a->lifeFrozen() && apart (released, frozen) < 0.02f, "let go, the wave carries on from where it was held (one block later, apart by " + juce::String (apart (released, frozen), 4) + ")");
         run (*a, 1500);
-        check (std::abs (a->lifeShapePosition (0) - frozenAt) > 1.0f && apart (wave (*a), frozen) > 0.05f, "and moves on to new shapes");
+        check (a->lifeShown (0).idea[0] - frozenKey > 20u && apart (wave (*a), frozen) > 0.05f, "and drifts on from there (" + juce::String ((juce::int64) (a->lifeShown (0).idea[0] - frozenKey)) + " keyframes on)");
+
+        // A dark pad behind a low-pass (a soft saw at 1200 Hz), Life at 5 for a minute and a half of chords:
+        // it is never quieter or louder than with Life off by more than 1.5 dB in any held second, and the
+        // cutoff never leaves 0.45 of an octave either side of where the sound has it.
+        {
+            Patch pad;
+            pad.set (P::oscA_wave, (float) sawIndex); pad.set (P::oscA_morph, 0.3f); pad.set (P::oscA_level, 0.8f);
+            pad.set (P::oscB_level, 0.0f); pad.set (P::sub_level, 0.0f); pad.set (P::noise_level, 0.0f);
+            pad.set (P::filter_type, (float) juce::jmax (0, filterTypeNames().indexOf ("LP24"))); pad.set (P::filter_cutoff, 1200.0f); pad.set (P::filter_res, 0.1f); pad.set (P::filter_env, 0.0f); pad.set (P::filter_keytrack, 0.3f);
+            pad.set (P::aenv_attack, 0.5f); pad.set (P::aenv_decay, 1.5f); pad.set (P::aenv_sustain, 0.8f); pad.set (P::aenv_release, 0.3f);
+            pad.set (P::unison_voices, 1.0f); pad.set (P::reverb_mix, 0.15f); pad.set (P::master_gain, -6.0f);
+            auto levels = [&] (int lifeLevel, float& lowestCutoff, float& highestCutoff)
+            {
+                auto p = make();
+                p->setNonRealtime (true);   // every keyframe made in step with the audio
+                p->applyPatch (pad);
+                setParam (*p, "life", (float) lifeLevel);
+                std::vector<float> seconds;
+                lowestCutoff = 1.0e9f; highestCutoff = 0.0f;
+                const int perSecond = 94, bar = 4 * perSecond;
+                double sq = 0.0;
+                for (int b = 0; b < 90 * perSecond; ++b)
+                {
+                    juce::MidiBuffer midi;
+                    if (b % bar == 0) for (int n : { 48, 55, 64 }) midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+                    if (b % bar == bar - perSecond / 2) for (int n : { 48, 55, 64 }) midi.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+                    buffer.clear();
+                    p->processBlock (buffer, midi);
+                    for (int i = 0; i < 512; ++i) sq += (double) buffer.getSample (0, i) * buffer.getSample (0, i);
+                    if (b % perSecond == perSecond - 1)
+                    {
+                        const int second = (b / perSecond) % 4;
+                        if (second == 1 || second == 2) seconds.push_back ((float) (10.0 * std::log10 (sq / (512.0 * perSecond) + 1.0e-12)));
+                        sq = 0.0;
+                    }
+                    lowestCutoff = juce::jmin (lowestCutoff, p->liveValue ((int) P::filter_cutoff)); highestCutoff = juce::jmax (highestCutoff, p->liveValue ((int) P::filter_cutoff));
+                }
+                return seconds;
+            };
+            float lo = 0.0f, hi = 0.0f, lo0 = 0.0f, hi0 = 0.0f;
+            const auto off = levels (0, lo0, hi0);
+            const auto on = levels (5, lo, hi);
+            float quietest = 0.0f, loudest = 0.0f;
+            for (size_t i = 0; i < on.size() && i < off.size(); ++i) { quietest = juce::jmin (quietest, on[i] - off[i]); loudest = juce::jmax (loudest, on[i] - off[i]); }
+            check (quietest > -1.5f && loudest < 1.5f, "a dark pad behind its filter, Life at 5 for a minute and a half: every held second within " + juce::String (quietest, 1) + " and +" + juce::String (loudest, 1) + " dB of the same playing with Life off");
+            check (std::log2 (hi / 1200.0f) < 0.45f && std::log2 (1200.0f / lo) < 0.45f && hi / lo > 1.1f, "and its cutoff stays between " + juce::String ((int) lo) + " and " + juce::String ((int) hi) + " Hz (the sound has it at 1200)");
+        }
         std::printf ("%s\n", failures == 0 ? "FREEZE CHECK PASSED" : "FREEZE CHECK FAILED");
         return failures == 0 ? 0 : 1;
     }
+}
+
+// Life as a listener would meet it: a patch played through the real processor for a while at one Life
+// level, and second by second how loud and how bright it is against the same playing with Life off,
+// with where Life has the filter and the envelope. Reads the patch file only; saves nothing.
+//   StacksUiKit --life-probe <patch.json> [level 5] [seconds 120] [freeze after N seconds, 0 = never]
+static int lifeProbe (const juce::File& file, int level, int seconds, int freezeAt)
+{
+    using namespace stacks;
+    if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        return 2;
+    }
+    const auto patch = Patch::fromJson (file.loadFileAsString());
+    if (! patch) { std::printf ("not a patch: %s\n", file.getFullPathName().toRawUTF8()); return 2; }
+    const double sr = 48000.0;
+    const int block = 512, blocksPerSecond = (int) (sr / block);
+    struct Second { float db, centroid, cutoff, attack, low; juce::int64 key; std::array<float, 10> band; };   // band: half octaves from 90 Hz, dB
+    auto play = [&] (int lifeLevel, bool mayFreeze)
+    {
+        auto p = std::make_unique<StacksAudioProcessor>();
+        p->setNonRealtime (true);   // the next keyframe is made in step with the audio, as the maker's thread manages at real speed
+        p->prepareToPlay (sr, block);
+        p->applyPatch (*patch);
+        if (auto* param = p->apvts.getParameter ("life")) param->setValueNotifyingHost (param->convertTo0to1 ((float) lifeLevel));
+        juce::AudioBuffer<float> buffer (2, block);
+        juce::dsp::FFT fft (15);
+        std::vector<float> mono, spec ((size_t) 1 << 16);
+        std::vector<Second> out;
+        const int chord[3] = { 48, 55, 64 };
+        for (int s = 0; s < seconds; ++s)
+        {
+            if (mayFreeze && freezeAt > 0 && s == freezeAt) p->setLifeFrozen (true);
+            mono.clear();
+            for (int b = 0; b < blocksPerSecond; ++b)
+            {
+                juce::MidiBuffer midi;
+                const int at = s * blocksPerSecond + b, bar = 4 * blocksPerSecond;   // a chord every four seconds, held three and a half
+                if (at % bar == 0) for (int n : chord) midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+                if (at % bar == bar - blocksPerSecond / 2) for (int n : chord) midi.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+                buffer.clear();
+                p->processBlock (buffer, midi);
+                for (int i = 0; i < block; ++i) mono.push_back (0.5f * (buffer.getSample (0, i) + buffer.getSample (1, i)));
+            }
+            double sq = 0.0, lowest = 1.0e9;
+            for (float v : mono) sq += (double) v * v;
+            for (size_t w = 0; w + 4800 <= mono.size(); w += 4800)   // the quietest tenth of a second
+            {
+                double q = 0.0;
+                for (size_t i = w; i < w + 4800; ++i) q += (double) mono[i] * mono[i];
+                lowest = juce::jmin (lowest, q / 4800.0);
+            }
+            std::fill (spec.begin(), spec.end(), 0.0f);
+            for (size_t i = 0; i < juce::jmin (mono.size(), (size_t) 32768); ++i)
+                spec[i] = mono[i] * (0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / 32768.0f));
+            fft.performFrequencyOnlyForwardTransform (spec.data());
+            double num = 0.0, den = 0.0;
+            for (int k = 1; k < 16384; ++k) { const double m = (double) spec[(size_t) k] * spec[(size_t) k]; num += m * k * sr / 32768.0; den += m; }
+            Second sec { (float) (10.0 * std::log10 (sq / (double) mono.size() + 1.0e-12)), (float) (den > 0.0 ? num / den : 0.0),
+                         p->liveValue ((int) P::filter_cutoff), p->liveValue ((int) P::aenv_attack), (float) (10.0 * std::log10 (lowest + 1.0e-12)),
+                         (juce::int64) p->lifeShown (0).idea[0], {} };
+            for (size_t bnd = 0; bnd < sec.band.size(); ++bnd)
+            {
+                const double lo = 90.0 * std::pow (2.0, 0.5 * (double) bnd), hi = lo * std::sqrt (2.0);
+                double e = 0.0;
+                for (int k = (int) (lo * 32768.0 / sr); k < (int) (hi * 32768.0 / sr); ++k) e += (double) spec[(size_t) k] * spec[(size_t) k];
+                sec.band[bnd] = (float) (10.0 * std::log10 (e + 1.0e-9));
+            }
+            out.push_back (sec);
+        }
+        return out;
+    };
+    const auto plain = play (0, false);
+    const auto alive = play (level, true);
+    // How much the sound's make-up changes from one held second to the next: the mean change across the
+    // half-octave bands that carry it, with the overall level taken out (so a fade does not count).
+    auto moved = [] (const Second& x, const Second& y, float floorDb)
+    {
+        float mx = 0.0f, my = 0.0f, sum = 0.0f; int n = 0;
+        for (size_t i = 0; i < x.band.size(); ++i) if (x.band[i] > floorDb || y.band[i] > floorDb) { mx += x.band[i]; my += y.band[i]; ++n; }
+        if (n == 0) return 0.0f;
+        mx /= (float) n; my /= (float) n;
+        for (size_t i = 0; i < x.band.size(); ++i) if (x.band[i] > floorDb || y.band[i] > floorDb) sum += std::abs ((x.band[i] - mx) - (y.band[i] - my));
+        return sum / (float) n;
+    };
+    float loudest = -200.0f;
+    for (const auto& o : plain) for (float v : o.band) loudest = juce::jmax (loudest, v);
+    std::printf ("%s at Life %d, %d seconds (a chord every 4 s)%s\n  sec   level dB (vs off)   quietest 0.1 s (vs off)   centroid Hz (off)   cutoff Hz   attack s   keyframe   make-up moved dB (off)\n",
+                 patch->name.toRawUTF8(), level, seconds, freezeAt > 0 ? (", frozen from second " + juce::String (freezeAt)).toRawUTF8() : "");
+    float worst = 0.0f, best = 0.0f, loC = 1.0e9f, hiC = 0.0f, loCut = 1.0e9f, hiCut = 0.0f;
+    double motion = 0.0, motionOff = 0.0, motionFrozen = 0.0; int counted = 0, countedFrozen = 0;
+    int lastHeld = -1;
+    for (int s = 0; s < seconds; ++s)
+    {
+        const auto& a = alive[(size_t) s]; const auto& o = plain[(size_t) s];
+        const bool heldSecond = s % 4 == 1 || s % 4 == 2;   // the chord is fully there
+        float m = 0.0f, mo = 0.0f;
+        if (heldSecond)
+        {
+            worst = juce::jmin (worst, a.db - o.db); best = juce::jmax (best, a.db - o.db); loC = juce::jmin (loC, a.centroid); hiC = juce::jmax (hiC, a.centroid);
+            loCut = juce::jmin (loCut, a.cutoff); hiCut = juce::jmax (hiCut, a.cutoff);
+            if (lastHeld >= 0)
+            {
+                m = moved (a, alive[(size_t) lastHeld], loudest - 50.0f); mo = moved (o, plain[(size_t) lastHeld], loudest - 50.0f);
+                if (freezeAt > 0 && lastHeld >= freezeAt + 1) { motionFrozen += m; ++countedFrozen; }
+                else if (freezeAt <= 0 || s < freezeAt) { motion += m; motionOff += mo; ++counted; }
+            }
+            lastHeld = s;
+        }
+        std::printf ("  %3d   %6.1f (%+5.1f)       %6.1f (%+5.1f)          %6.0f (%5.0f)     %6.0f     %5.2f   %9lld   %s\n",
+                     s, a.db, a.db - o.db, a.low, a.low - o.low, a.centroid, o.centroid, a.cutoff, a.attack, (long long) a.key,
+                     heldSecond && m + mo > 0.0f ? (juce::String (m, 2) + " (" + juce::String (mo, 2) + ")").toRawUTF8() : "");
+    }
+    std::printf ("level against Life off (held seconds): %+.1f to %+.1f dB; brightness %.0f to %.0f Hz; cutoff %.0f to %.0f Hz\n", worst, best, loC, hiC, loCut, hiCut);
+    std::printf ("the sound's make-up moves %.2f dB from one held second to the next (%.2f with Life off)", counted > 0 ? motion / counted : 0.0, counted > 0 ? motionOff / counted : 0.0);
+    if (countedFrozen > 0) std::printf ("; frozen: %.2f", motionFrozen / countedFrozen);
+    std::printf ("\n");
+    return 0;
+}
+
+// One held note of a patch with Life on, and half second by half second where each of its first ten
+// harmonics is against the same note with Life off: what the table's drift does to the sound that
+// comes out, after the filter. Reads the patch file only.
+//   StacksUiKit --life-harmonics <patch.json> [level 5] [seconds 40] [note 48]
+static int lifeHarmonics (const juce::File& file, int level, int seconds, int note)
+{
+    using namespace stacks;
+    if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: a new copy of Stacks sets up its library\n");
+        return 2;
+    }
+    const auto patch = Patch::fromJson (file.loadFileAsString());
+    if (! patch) { std::printf ("not a patch: %s\n", file.getFullPathName().toRawUTF8()); return 2; }
+    const double sr = 48000.0;
+    const int block = 512, half = (int) (sr / 2);
+    constexpr int kHarmonics = 10;
+    const double f0 = 440.0 * std::exp2 ((note - 69) / 12.0);
+    auto play = [&] (int lifeLevel)
+    {
+        auto p = std::make_unique<StacksAudioProcessor>();
+        p->setNonRealtime (true);
+        p->prepareToPlay (sr, block);
+        p->applyPatch (*patch);
+        if (auto* param = p->apvts.getParameter ("life")) param->setValueNotifyingHost (param->convertTo0to1 ((float) lifeLevel));
+        juce::AudioBuffer<float> buffer (2, block);
+        std::vector<float> mono;
+        const int blocks = (int) (seconds * sr / block);
+        for (int b = 0; b < blocks; ++b)
+        {
+            juce::MidiBuffer midi;
+            if (b == 0) midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+            buffer.clear();
+            p->processBlock (buffer, midi);
+            for (int i = 0; i < block; ++i) mono.push_back (0.5f * (buffer.getSample (0, i) + buffer.getSample (1, i)));
+        }
+        juce::dsp::FFT fft (15);
+        std::vector<std::array<float, kHarmonics>> rows;
+        std::vector<float> spec ((size_t) 1 << 16);
+        for (size_t at = (size_t) (2 * half); at + (size_t) half <= mono.size(); at += (size_t) half)   // from the first second on: the attack is over
+        {
+            std::fill (spec.begin(), spec.end(), 0.0f);
+            for (int i = 0; i < half; ++i) spec[(size_t) i] = mono[at + (size_t) i] * (0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) half));
+            fft.performFrequencyOnlyForwardTransform (spec.data());
+            std::array<float, kHarmonics> row {};
+            for (int k = 1; k <= kHarmonics; ++k)
+            {
+                const int bin = (int) std::lround (k * f0 * 32768.0 / sr);
+                double e = 0.0;
+                for (int j = bin - 4; j <= bin + 4; ++j) e += (double) spec[(size_t) j] * spec[(size_t) j];
+                row[(size_t) (k - 1)] = (float) (10.0 * std::log10 (e + 1.0e-9));
+            }
+            rows.push_back (row);
+        }
+        return rows;
+    };
+    const auto plain = play (0);
+    const auto alive = play (level);
+    std::array<float, kHarmonics> ref {};
+    for (const auto& r : plain) for (size_t k = 0; k < ref.size(); ++k) ref[k] += r[k] / (float) plain.size();
+    std::printf ("%s, note %d held, Life %d: each harmonic against the same note with Life off, dB (its own level with Life off against the fundamental in brackets)\n   sec ", patch->name.toRawUTF8(), note, level);
+    for (int k = 1; k <= kHarmonics; ++k) std::printf ("   h%-2d ", k);
+    std::printf ("\n       ");
+    for (size_t k = 0; k < ref.size(); ++k) std::printf (" (%+4.0f)", ref[k] - ref[0]);
+    std::printf ("\n");
+    std::array<float, kHarmonics> lo, hi, step {};
+    lo.fill (100.0f); hi.fill (-100.0f);
+    for (size_t r = 0; r < alive.size(); ++r)
+    {
+        std::printf ("  %4.1f ", 1.0 + 0.5 * (double) r);
+        for (size_t k = 0; k < ref.size(); ++k)
+        {
+            const float d = alive[r][k] - ref[k];
+            lo[k] = juce::jmin (lo[k], d); hi[k] = juce::jmax (hi[k], d);
+            if (r > 0) step[k] += std::abs (alive[r][k] - alive[r - 1][k]) / (float) (alive.size() - 1);
+            std::printf ("  %+5.1f", d);
+        }
+        std::printf ("\n");
+    }
+    std::printf (" range ");
+    for (size_t k = 0; k < ref.size(); ++k) std::printf ("  %5.1f", hi[k] - lo[k]);
+    std::printf ("\n per half second ");
+    for (size_t k = 0; k < ref.size(); ++k) std::printf (" %.1f", step[k]);
+    std::printf ("\n");
+    return 0;
 }
 
 int main (int argc, char** argv)
@@ -508,7 +786,9 @@ int main (int argc, char** argv)
                      "       StacksUiKit --tree-shot <output directory> [--fake] [--annotate]   (screens with a grown family tree)\n"
                      "       StacksUiKit --smoke                              (first-launch test: grow five pads, play, save)\n"
                      "       StacksUiKit --taste-check                        (a rating is part of the profile at once; needs CFFIXED_USER_HOME set to an empty folder)\n"
-                     "       StacksUiKit --freeze-check                       (Life makes new shapes, Freeze holds and restores them; needs CFFIXED_USER_HOME too)\n");
+                     "       StacksUiKit --freeze-check                       (Life makes new shapes, Freeze holds and restores them; needs CFFIXED_USER_HOME too)\n"
+                     "       StacksUiKit --life-probe <patch.json> [level] [seconds] [freeze at second]   (how loud and bright a patch stays with Life on; needs CFFIXED_USER_HOME too)\n"
+                     "       StacksUiKit --life-harmonics <patch.json> [level] [seconds] [note]           (where Life takes each harmonic of a held note; needs CFFIXED_USER_HOME too)\n");
         return 2;
     }
     juce::ScopedJuceInitialiser_GUI init;
@@ -518,6 +798,12 @@ int main (int argc, char** argv)
         return tasteCheck();
     if (juce::String (argv[1]) == "--freeze-check")
         return freezeCheck();
+    if (juce::String (argv[1]) == "--life-harmonics" && argc > 2)
+        return lifeHarmonics (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
+                              argc > 4 ? juce::String (argv[4]).getIntValue() : 40, argc > 5 ? juce::String (argv[5]).getIntValue() : 48);
+    if (juce::String (argv[1]) == "--life-probe" && argc > 2)
+        return lifeProbe (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 5,
+                          argc > 4 ? juce::String (argv[4]).getIntValue() : 120, argc > 5 ? juce::String (argv[5]).getIntValue() : 0);
     if (juce::String (argv[1]) == "--tree-shot" && argc > 2)
     {
         // Two batches (a kind, then a mix of two of its sounds), then every screen rendered with the tree in place.

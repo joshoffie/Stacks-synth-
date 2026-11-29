@@ -366,9 +366,9 @@ private:
     std::array<std::atomic<float>, kNumParams> liveValues {};
     std::atomic<float> lifeShapeAmtShown { 0.0f };
     std::array<std::atomic<float>, kNumOscs> lifeShapePosShown {};
-    std::array<std::atomic<float>, Life::kTableTargets> lifeTableOffsetShown {};
+    std::array<std::atomic<float>, Life::kTargets> lifeOffsetShown {};   // where Life has each of its knobs now, for Freeze to catch
     LifeShapes lifeShapes;                                // makes new shapes for the tables while they play
-    struct LifeHold { bool on = false; uint32_t lo[kNumOscs] {}, hi[kNumOscs] {}; float t[kNumOscs] {}; float offset[Life::kTableTargets] {}; };
+    struct LifeHold { bool on = false; uint32_t key[kNumOscs] {}; float t[kNumOscs] {}; float offset[Life::kTargets] {}; };   // per oscillator: the keyframe of its drift and how far past it; where every knob was
     static LifeHold parseLifeHold (const juce::String& json);
     void reloadLifeHold();                                // the state tree's hold, handed to the audio thread
     LifeHold lifeHold;                                    // the audio thread's

@@ -6,49 +6,55 @@
 namespace stacks
 {
 
-// Life: the sound slowly wanders as it plays. An offset layer on a handful of
-// knobs, driven by slow noise plus a nudge on every note, added to the block's
-// parameter snapshot after the preset's values are read and before anything
-// else sees them. The saved values are never touched, so Off is the preset
-// exactly, and every knob shows the movement through its live marker.
+// Life: the sound moves as it plays. Most of it happens inside the wavetables:
+// every oscillator's table drifts, each harmonic on its own path (LifeShapes),
+// and this class says how fast that drift runs: steadily, faster at higher
+// levels, and stirred up for a moment by every note. Around that it lets a
+// handful of knobs wander a little, never far enough to be heard as a sweep
+// and never in a cycle, on top of the block's parameter snapshot. The saved
+// values are never touched, so Off is the preset exactly, and every knob shows
+// the movement through its live marker.
 class Life
 {
 public:
-    Life();
+    explicit Life (juce::int64 seed = 0);         // 0: different every time; anything else repeats (the tests)
     void prepare (double sampleRate);
     void reset();                                 // back to the preset's values on the next block
     void noteOn() noexcept;                       // audio thread: a note just started
-    void apply (SynthParams&, int level, int numSamples, bool tablesHeld = false) noexcept;   // audio thread, level 0 (off) .. 5
+    // audio thread, level 0 (off) .. 5. `held` (Freeze): nothing moves, every knob stays where holdOffsets put it.
+    void apply (SynthParams&, int level, int numSamples, bool held = false) noexcept;
 
     static constexpr int kLevels = 5;
+    static constexpr int kTargets = 19;
     static float levelAmount (int level) noexcept;   // how far level 1..5 reaches, 0..1 of each target's excursion
     static bool isTarget (int paramIndex) noexcept;  // one of the knobs Life moves
 
     // The wavetables themselves: how far each oscillator's table is blended toward
-    // its Life variants (0 Off .. 1 at level 5), and where on the ring of variants
-    // each oscillator is. The position drifts at its own pace per oscillator and
-    // every note pushes it on, eased so a held note never hears a step.
+    // where its drift has taken it (0 Off .. 1 at level 5), and how many seconds of
+    // that drift this block covers for each oscillator.
     static float shapeAmount (int level) noexcept;
-    float shapePosition (int osc) const noexcept   { return shapePos[juce::jlimit (0, kNumOscs - 1, osc)]; }
-    void setShapePosition (int osc, float pos) noexcept   { shapePos[juce::jlimit (0, kNumOscs - 1, osc)] = shapeTarget[juce::jlimit (0, kNumOscs - 1, osc)] = pos; }
+    float walkSeconds (int osc) const noexcept     { return walked[juce::jlimit (0, kNumOscs - 1, osc)]; }
 
-    // Freeze: with `tablesHeld`, the tables stop where they are. The ring
-    // positions stand still, and the knobs that are the tables' own (the three
-    // Morphs and A's warp amount) stay at the offsets given here while every
-    // other knob keeps wandering. Let go, they ease back into the drift.
-    static constexpr int kTableTargets = 4;
-    float tableOffset (int k) const noexcept       { return tableOffsetNow[juce::jlimit (0, kTableTargets - 1, k)]; }   // where Life has knob k now, as a fraction of its travel
-    void holdTableOffsets (const float* offsets) noexcept   { for (int k = 0; k < kTableTargets; ++k) heldOffset[k] = offsets[k]; }
+    // Freeze: where Life has every knob now (a fraction of its travel), and the
+    // place to keep them while held. Let go, they ease back into the wander.
+    float offset (int k) const noexcept            { return offsetNow[juce::jlimit (0, kTargets - 1, k)]; }
+    void holdOffsets (const float* offsets) noexcept   { for (int k = 0; k < kTargets; ++k) heldOffset[k] = offsets[k]; }
 
 private:
     struct Target { P param; float excursion; };    // excursion: fraction of the knob's range at level 5
-    static constexpr int kTargets = 19;
     static const Target targets[kTargets];
-    float phase[kTargets][3] {}, rate[kTargets][3] {};
+    // Smooth noise that never repeats: random values a step apart, joined by a curve through them.
+    struct Wander
+    {
+        float p[4] {}, x = 0.0f, rate = 0.05f;
+        float next (float dt, juce::Random&) noexcept;
+    };
+    Wander slow[kTargets], quick[kTargets], pace[kNumOscs];
     float kick[kTargets] {};
-    float shapePos[kNumOscs] {}, shapeTarget[kNumOscs] {}, shapePhase[kNumOscs] {}, shapeRate[kNumOscs] {};
-    float tableOffsetNow[kTableTargets] {}, heldOffset[kTableTargets] {};
-    float release = 1.0f;                           // 0 while the tables are held, back to 1 over half a second after
+    float offsetNow[kTargets] {}, heldOffset[kTargets] {};
+    float release = 1.0f;                           // 0 while held, back to 1 over half a second after
+    float stirFast = 0.0f, stirSlow = 0.0f;         // what the notes have stirred up: a push that fades in a quarter second, a wake that fades in a few
+    float walked[kNumOscs] {};
     double sampleRate = 48000.0;
     juce::Random rng;
     int pendingKicks = 0;

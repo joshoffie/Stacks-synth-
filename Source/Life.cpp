@@ -4,15 +4,17 @@
 namespace stacks
 {
 
+// How far each knob may wander at level 5, as a fraction of its travel. Small on
+// purpose: the movement belongs to the tables' own shapes. Nothing here may be
+// heard as a sweep, so whatever sets how loud or how bright a sound is (the
+// cutoff, the envelope, the mixes) moves least: the cutoff under half an octave.
 const Life::Target Life::targets[Life::kTargets] = {
-    // the Morph positions drift a little; the tables' own shapes do the moving (shapeAmount, shapePosition).
-    // The first kTableTargets are the tables' own knobs: Freeze holds them.
-    { P::oscA_morph, 0.25f }, { P::oscB_morph, 0.20f }, { P::oscC_morph, 0.20f }, { P::oscA_warp_amt, 0.30f }, { P::fm_amount, 0.08f },
-    { P::filter_cutoff, 0.30f }, { P::filter_res, 0.20f }, { P::filter_env, 0.15f },
+    { P::oscA_morph, 0.10f }, { P::oscB_morph, 0.08f }, { P::oscC_morph, 0.08f }, { P::oscA_warp_amt, 0.12f }, { P::fm_amount, 0.06f },
+    { P::filter_cutoff, 0.04f }, { P::filter_res, 0.10f }, { P::filter_env, 0.06f },
     { P::unison_detune, 0.25f }, { P::unison_spread, 0.30f },
     { P::lfo1_rate, 0.25f }, { P::lfo2_rate, 0.20f },
-    { P::chorus_mix, 0.25f }, { P::delay_mix, 0.20f }, { P::reverb_mix, 0.25f }, { P::dist_drive, 0.15f }, { P::char_sat, 0.20f },
-    { P::aenv_attack, 0.20f }, { P::aenv_release, 0.30f },
+    { P::chorus_mix, 0.15f }, { P::delay_mix, 0.10f }, { P::reverb_mix, 0.12f }, { P::dist_drive, 0.08f }, { P::char_sat, 0.10f },
+    { P::aenv_attack, 0.04f }, { P::aenv_release, 0.10f },
 };
 
 bool Life::isTarget (int paramIndex) noexcept
@@ -33,21 +35,33 @@ float Life::levelAmount (int level) noexcept
     return amounts[juce::jlimit (0, kLevels, level)];
 }
 
-Life::Life() : rng ((juce::int64) juce::Time::getHighResolutionTicks())
+float Life::Wander::next (float dt, juce::Random& r) noexcept
 {
-    // Three slow sines per target at unrelated rates: periods of 12 to 100 seconds.
-    for (int t = 0; t < kTargets; ++t)
-        for (int k = 0; k < 3; ++k)
-        {
-            phase[t][k] = rng.nextFloat();
-            rate[t][k] = 0.01f + 0.07f * rng.nextFloat();
-        }
-    for (int o = 0; o < kNumOscs; ++o)
+    x += rate * dt;
+    while (x >= 1.0f)
     {
-        shapeTarget[o] = shapePos[o] = 3.0f * rng.nextFloat();   // each oscillator somewhere of its own on the ring
-        shapePhase[o] = rng.nextFloat();
-        shapeRate[o] = 0.03f + 0.05f * rng.nextFloat();
+        x -= 1.0f;
+        p[0] = p[1]; p[1] = p[2]; p[2] = p[3];
+        p[3] = r.nextFloat() * 2.0f - 1.0f;
     }
+    const float v = p[1] + 0.5f * x * (p[2] - p[0] + x * (2.0f * p[0] - 5.0f * p[1] + 4.0f * p[2] - p[3] + x * (3.0f * (p[1] - p[2]) + p[3] - p[0])));
+    return juce::jlimit (-1.0f, 1.0f, v);
+}
+
+Life::Life (juce::int64 seed) : rng (seed != 0 ? seed : (juce::int64) juce::Time::getHighResolutionTicks())
+{
+    auto start = [this] (Wander& w, float slowest, float fastest)
+    {
+        for (auto& v : w.p) v = rng.nextFloat() * 2.0f - 1.0f;
+        w.x = rng.nextFloat();
+        w.rate = slowest + (fastest - slowest) * rng.nextFloat();
+    };
+    for (int t = 0; t < kTargets; ++t)
+    {
+        start (slow[t], 0.03f, 0.08f);     // a new place to head for every 12 to 30 seconds
+        start (quick[t], 0.12f, 0.3f);     // and a smaller one every 3 to 8
+    }
+    for (auto& w : pace) start (w, 0.05f, 0.12f);
 }
 
 void Life::prepare (double sr)
@@ -60,6 +74,7 @@ void Life::reset()
 {
     for (auto& k : kick) k = 0.0f;
     pendingKicks = 0;
+    stirFast = stirSlow = 0.0f;
 }
 
 void Life::noteOn() noexcept
@@ -67,60 +82,51 @@ void Life::noteOn() noexcept
     ++pendingKicks;
 }
 
-void Life::apply (SynthParams& p, int level, int numSamples, bool tablesHeld) noexcept
+void Life::apply (SynthParams& p, int level, int numSamples, bool held) noexcept
 {
+    for (auto& w : walked) w = 0.0f;
     if (level <= 0 || numSamples <= 0)
     {
-        for (auto& o : tableOffsetNow) o = 0.0f;
+        for (auto& o : offsetNow) o = 0.0f;
+        pendingKicks = 0;
         return;   // Off: the snapshot stays exactly the preset
     }
     const float amount = levelAmount (level);
     const float dt = (float) numSamples / (float) sampleRate;
-    const float speed = 1.0f + 0.15f * (float) level;     // higher levels also drift a little faster
+    const float speed = 1.0f + 0.15f * (float) level;     // higher levels also wander a little faster
     const float decay = std::exp (-dt / 4.0f);             // a note's nudge fades over a few seconds
 
-    // Every note that started this block pushes each target somewhere new.
+    // Every note that started this block stirs the tables up and pushes each knob somewhere new.
     while (pendingKicks > 0)
     {
         --pendingKicks;
+        if (held)
+            continue;
         for (int t = 0; t < kTargets; ++t)
             kick[t] = juce::jlimit (-1.0f, 1.0f, kick[t] + 0.5f * (rng.nextFloat() * 2.0f - 1.0f));
-        for (int o = 0; o < kNumOscs && ! tablesHeld; ++o)   // every note moves the tables on: a little at 1, a third of the way to the next shape at 5
-            shapeTarget[o] += (0.06f + 0.06f * (float) level) * (0.4f + 0.6f * rng.nextFloat()) * (rng.nextFloat() < 0.75f ? 1.0f : -1.0f);
+        stirFast = juce::jmin (3.0f, stirFast + 1.5f);
+        stirSlow = juce::jmin (1.5f, stirSlow + 0.5f);
     }
-    release = tablesHeld ? 0.0f : juce::jmin (1.0f, release + dt / 0.5f);
+    release = held ? 0.0f : juce::jmin (1.0f, release + dt / 0.5f);
 
-    // The tables' shapes: a slow drift whose pace breathes, faster at higher levels
-    // (a full turn of the ring takes four minutes at 1 and under one at 5), eased
-    // toward so the push a note gives arrives over a quarter of a second.
-    for (int o = 0; o < kNumOscs && ! tablesHeld; ++o)
+    // The tables' drift: half speed at 1, full speed at 5, each oscillator at a pace of its own that
+    // breathes, and faster for a moment after every note (a push, then a wake that settles).
+    stirFast *= std::exp (-dt / 0.25f);
+    stirSlow *= std::exp (-dt / 2.5f);
+    for (int o = 0; o < kNumOscs; ++o)
     {
-        shapePhase[o] += shapeRate[o] * dt;
-        if (shapePhase[o] >= 1.0f) shapePhase[o] -= 1.0f;
-        const float pace = (0.006f + 0.012f * (float) level) * (1.0f + 0.6f * std::sin (shapePhase[o] * juce::MathConstants<float>::twoPi));
-        shapeTarget[o] += pace * dt;
-        shapePos[o] += (shapeTarget[o] - shapePos[o]) * (1.0f - std::exp (-dt / 0.25f));
-        if (shapeTarget[o] > 300.0f) { shapeTarget[o] -= 300.0f; shapePos[o] -= 300.0f; }   // a multiple of the ring: nothing jumps
+        const float breath = 1.0f + 0.35f * pace[o].next (dt, rng);
+        walked[o] = held ? 0.0f : dt * (0.38f + 0.124f * (float) level) * breath * (1.0f + stirFast + stirSlow);
     }
 
     for (int t = 0; t < kTargets; ++t)
     {
-        float noise = 0.0f;
-        const float weights[3] = { 0.5f, 0.3f, 0.2f };
-        for (int k = 0; k < 3; ++k)
-        {
-            phase[t][k] += rate[t][k] * speed * dt;
-            if (phase[t][k] >= 1.0f) phase[t][k] -= 1.0f;
-            noise += weights[k] * std::sin (phase[t][k] * juce::MathConstants<float>::twoPi);
-        }
+        const float noise = 0.65f * slow[t].next (dt * speed, rng) + 0.35f * quick[t].next (dt * speed, rng);
         kick[t] *= decay;
         float offset = targets[t].excursion * amount * (0.7f * noise + 0.3f * kick[t]);
-        if (t < kTableTargets)
-        {
-            offset = heldOffset[t] + (offset - heldOffset[t]) * release;   // held: where Freeze caught it
-            if (release >= 1.0f) heldOffset[t] = offset;                   // free: a later hold with nothing to restore starts from here
-            tableOffsetNow[t] = offset;
-        }
+        offset = heldOffset[t] + (offset - heldOffset[t]) * release;   // held: where Freeze caught it
+        if (release >= 1.0f) heldOffset[t] = offset;                   // free: a later hold with nothing to restore starts from here
+        offsetNow[t] = offset;
 
         const int index = (int) targets[t].param;
         const auto& range = paramRange (index);

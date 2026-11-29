@@ -107,14 +107,15 @@ namespace
 
         // Life's hold on the tables for the renders that follow: the amount, and how fast the position moves (ring units a second).
         void setLife (float amount, float unitsPerSecond) { lifeAmt = amount; lifeSpeed = unitsPerSecond; }
-        // The same with new shapes arriving on each oscillator's ring as it plays (LifeShapes, its maker run
-        // between blocks so a render is repeatable), and with the tables frozen where they are.
+        // The same as the plug-in plays it: each table drifting, the next keyframes of the drift arriving on
+        // its ring as it plays (LifeShapes, its maker run between blocks so a render is repeatable); the
+        // speed is then keyframes a second.
         void setLiving (bool on)
         {
             living = on;
             if (! on)
             {
-                for (int o = 0; o < kNumOscs; ++o) { shapes.tick (o, nullptr, 0.0f, nullptr, 0.0f, ctx.lifeRing[o]); ctx.lifeRing[o] = {}; }
+                for (int o = 0; o < kNumOscs; ++o) { shapes.tick (o, nullptr, 0.0f, 0.0f, nullptr, ctx.lifeRing[o]); ctx.lifeRing[o] = {}; }
                 shapes.serve();
             }
         }
@@ -149,22 +150,24 @@ namespace
             const int n = buffer.getNumSamples();
             ctx.bpm = 120.0;
             ctx.lifeShapeAmt = lifeAmt;
-            for (int o = 0; o < kNumOscs; ++o) ctx.lifeShapePos[o] += lifeSpeed * (float) n / (float) sampleRate;
             if (living && lifeAmt > 0.0f)
             {
+                // the drift itself: `lifeSpeed` keyframes a second, its next keyframes made between blocks
                 for (int o = 0; o < kNumOscs; ++o)
                 {
                     const int wave = juce::jlimit (0, (int) kCustomWave, patch.values[(size_t) oscWaveParam (o)] > 0.0f ? (int) patch.values[(size_t) oscWaveParam (o)] : 0);
                     const TableRef* table = nullptr;
                     if (wave < WavetableBank::kNumBuiltIn) table = &bank->ref (wave);
                     else if (auto* t = user.active (wave >= kCustomWave ? UserWavetables::customSlot (o) : wave - WavetableBank::kNumBuiltIn)) table = &t->ref;
-                    shapes.tick (o, table, ctx.lifeShapePos[o], nullptr, 0.0f, ctx.lifeRing[o]);
+                    ctx.lifeShapePos[o] = shapes.tick (o, table, lifeSpeed * (float) n / (float) sampleRate, (float) n / (float) sampleRate, nullptr, ctx.lifeRing[o]);
                 }
                 for (int i = (int) std::floor (ctx.lifeShapePos[0]); i <= (int) std::floor (ctx.lifeShapePos[0] + LifeShapes::kSpread) + 1; ++i)
-                    if (shapes.ideaShown (0, i) >= LifeShapes::kFixed) heardIdeas.insert (shapes.ideaShown (0, i));
+                    if (shapes.ideaShown (0, i) != LifeShapes::kNone) heardIdeas.insert (shapes.ideaShown (0, i));
                 shapes.heartbeat (juce::Time::getMillisecondCounter());
                 shapes.serve();
             }
+            else
+                for (int o = 0; o < kNumOscs; ++o) ctx.lifeShapePos[o] += lifeSpeed * (float) n / (float) sampleRate;   // each table's own three, turning
             for (int k = 0; k < kNumLfos; ++k)
             {
                 const float beats = lfoSyncBeats (params.geti (lfoSyncParam (k)));

@@ -213,6 +213,7 @@ void SynthVoice::beginNote (int midiNoteNumber, float vel, int pitchWheel, int m
     }
     lifeNoteOffset = 0.5f * rng.nextFloat();
     lifeSpread = ctx.lifeHeld ? 0.0f : lifeNoteOffset;
+    lifeAmtSnap = true;
     subPhase = 0.0f;
     for (int k = 0; k < kNumLfos; ++k)
     {
@@ -338,18 +339,18 @@ float SynthVoice::readWave (int osc, int wave, float mip, float morph, float pha
         auto* user = ctx.user != nullptr ? ctx.user->active (slot) : nullptr;
         if (user == nullptr)
             return std::sin (twoPi * phase);
-        if (lifeAmt <= 0.001f || user->ref.data == nullptr)
+        if (lifeAmt[osc] <= 0.001f || user->ref.data == nullptr)
             return user->read (mip, morph, phase);
         table = &user->ref;
     }
-    if (lifeAmt <= 0.001f)
+    if (lifeAmt[osc] <= 0.001f)
         return Tables::read (table->data, table->frames, mip, morph, phase);
-    // Life: the ring of shapes made for this table while it plays; a table the
-    // ring has not caught up with yet reads its own three.
+    // Life: between the two keyframes of this table's drift the ring is at; a
+    // table with no ring (an offline render) reads its own three.
     const auto& ring = ctx.lifeRing[osc];
     if (ring.table == table)
-        return Tables::readShaped (table->data, ring.slot[lifeSlot0[osc]], ring.slot[lifeSlot1[osc]], table->frames, mip, morph, phase, lifeBlend[osc], lifeAmt);
-    return Tables::readLife (table->data, table->fixed, table->frames, mip, morph, phase, lifePos[osc], lifeAmt);
+        return Tables::readShaped (table->data, ring.slot[lifeSlot0[osc]], ring.slot[lifeSlot1[osc]], table->frames, mip, morph, phase, lifeBlend[osc], lifeAmt[osc]);
+    return Tables::readLife (table->data, table->fixed, table->frames, mip, morph, phase, lifePos[osc], lifeAmt[osc]);
 }
 
 float SynthVoice::readWarped (int osc, int wave, float mip, float morph, int warp, float phase, float amt, float& foldPrev) const noexcept
@@ -647,16 +648,20 @@ void SynthVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSample
         const bool split        = routing == 3;
         const bool useC         = levelC > 0.0001f;
         const float fmDepth     = fm * fm * 2.0f;        // cycles of phase excursion
-        lifeAmt = ctx.lifeShapeAmt;                       // Life: the tables' own shapes drift (readWave blends toward their variants)
+        // Life: the tables' own shapes drift (readWave blends toward where each has got to).
         lifeSpread += ((ctx.lifeHeld ? 0.0f : lifeNoteOffset) - lifeSpread) * (1.0f - std::exp (-(float) n / (0.08f * fsr)));   // frozen tables: every note the same shape
+        const float lifeEase = 1.0f - std::exp (-(float) n / (0.008f * fsr));
         for (int o = 0; o < kNumOscs; ++o)
         {
+            const float lifeWanted = ctx.lifeShapeAmt * (ctx.lifeRing[o].table != nullptr ? ctx.lifeRing[o].gain : 1.0f);
+            lifeAmt[o] = lifeAmtSnap ? lifeWanted : lifeAmt[o] + (lifeWanted - lifeAmt[o]) * lifeEase;
             lifePos[o] = ctx.lifeShapePos[o] + lifeSpread;
             const float onRing = lifePos[o] - (float) LifeRing::kSlots * std::floor (lifePos[o] / (float) LifeRing::kSlots);
             lifeSlot0[o] = juce::jmin (LifeRing::kSlots - 1, (int) onRing);
             lifeSlot1[o] = (lifeSlot0[o] + 1) % LifeRing::kSlots;
             lifeBlend[o] = onRing - (float) lifeSlot0[o];
         }
+        lifeAmtSnap = false;
 
         // The copies sit like a JP-8000 stack: the outer ones carry the full
         // detune and the inner ones bunch toward the centre (|x|^1.6), the outer

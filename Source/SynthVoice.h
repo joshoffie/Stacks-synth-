@@ -46,10 +46,10 @@ struct VoiceContext
     float lfoRateHz[kNumLfos] {};             // effective rate (sync applied) for free-running LFOs
     float lfoBlockPhase[kNumLfos] {};         // free-running phase at the start of this block
     float lfoGlobalValue[kNumLfos] {};        // free-running value at block start (used for Random shape)
-    float lifeShapeAmt = 0.0f;                // Life: how far every table is blended toward its variants this block (0 = the table exactly)
-    float lifeShapePos[kNumOscs] {};          // Life: where on the ring of variants each oscillator's table is
-    LifeRing lifeRing[kNumOscs];              // Life: the shapes on that ring, new ones arriving while it plays (empty: each table's own three)
-    bool lifeHeld = false;                    // Life: the tables are frozen, so every note reads the same shape
+    float lifeShapeAmt = 0.0f;                // Life: how far every table is blended toward where it has drifted this block (0 = the table exactly)
+    float lifeShapePos[kNumOscs] {};          // Life: where on its ring of keyframes each oscillator's table is
+    LifeRing lifeRing[kNumOscs];              // Life: the keyframes on that ring, the next ones arriving while it plays (empty: each table's own three)
+    bool lifeHeld = false;                    // Life: frozen, so every note reads the same shape
 };
 
 // Applies `delta` (fraction of knob travel) to a float parameter inside its own
@@ -267,7 +267,8 @@ private:
 
     float phaseA[kMaxUnison] {}, phaseB[kMaxUnison] {}, phaseC[kMaxUnison] {};
     float foldPrevA[kMaxUnison] {}, foldPrevB[kMaxUnison] {}, foldPrevC[kMaxUnison] {};   // the fold warp's previous inputs
-    float lifeAmt = 0.0f, lifePos[kNumOscs] {};   // Life's table shape for this sub-block
+    float lifeAmt[kNumOscs] {}, lifePos[kNumOscs] {};   // Life's table shape for this sub-block: how far toward it each oscillator reads (eased, so a ring coming in or going out is never a step), and where
+    bool lifeAmtSnap = true;                      // a new note starts at the amount there is
     float lifeNoteOffset = 0.0f;                  // each note sits a little apart on the ring, so two notes never have quite the same wave
     float lifeSpread = 0.0f;                      // that offset as it is now: it eases to nothing while the tables are frozen
     int lifeSlot0[kNumOscs] {}, lifeSlot1[kNumOscs] {};   // the two ring slots each oscillator reads between this sub-block

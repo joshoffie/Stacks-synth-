@@ -27,12 +27,14 @@ struct TableRef
 };
 
 // Life's ring of shapes for one oscillator, as its voices read it this block
-// (LifeShapes fills it in: new shapes arrive while you play).
+// (LifeShapes fills it in: the next keyframes of the table's drift arrive while
+// you play, each into the slot behind the one being read).
 struct LifeRing
 {
     static constexpr int kSlots = 4;
     const TableRef* table = nullptr;   // the table these shapes are of; a voice reading any other table uses that table's own three
-    const float* slot[kSlots] {};      // each [frame][level][kStride]
+    const float* slot[kSlots] {};      // each [frame][level][kStride]; a slot with nothing made yet is the table itself
+    float gain = 0.0f;                 // how far in the ring is: 0 while its first shapes are being made, eased to 1
 };
 
 // Shared constants for every table: one cycle is kSize samples, each stored at
@@ -57,12 +59,16 @@ struct Tables
     static constexpr int kLifeVariants = 3;
     static void buildLife (const float* base, int frames, std::vector<float>& life);
 
-    // One relative of a table: its harmonics reshaped the way `idea` says. The
-    // same number is always the same reshaping, whatever the table. Ideas
-    // 0 .. kLifeVariants-1 are the three every table is built with; any other
-    // number is a shape of its own (LifeShapes makes them up while you play).
+    // One relative of a table. Numbers 0 .. kLifeVariants-1 are the three every
+    // table is built with. Any other number is a keyframe of the walk: where the
+    // table's harmonics have drifted to at walk time `idea * walkStep (frames)`,
+    // each harmonic on its own slow path, the same for that number on any day
+    // (LifeShapes makes them one after another while you play). Neighbouring
+    // keyframes are a small step apart, so a blend between them is the drift.
     // dst holds frames * kLevels * kStride floats, laid out [frame][level][kStride].
-    static void buildVariant (const float* base, int frames, uint32_t idea, float* dst);
+    struct WalkSource { const float* base = nullptr; int frames = 0; std::vector<float> spectra; };   // a table's harmonics, kept between keyframes by whoever makes many of them
+    static void buildVariant (const float* base, int frames, uint32_t idea, float* dst, WalkSource* kept = nullptr);
+    static double walkStep (int frames) noexcept;   // seconds of the walk from one keyframe to the next
 
     // The table at `morph`, blended `amt` (0..1) of the way toward the variants at
     // ring position `pos` (any value; it wraps every kLifeVariants).

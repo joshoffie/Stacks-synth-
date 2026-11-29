@@ -168,31 +168,41 @@ the envelope class, connections, LFO shapes, effects on and their modes, the
 chain order, the arpeggiator, the sampler) sets targets per mode, and a child
 that lands too close is repaired with directed idea moves, not noise.
 
-**Life** (Off, 1 to 5; on Home and in the header) lets a sound slowly wander
-as it plays. Its heart is the wavetable itself. Each oscillator's voices read
-a blend of the table and two reshaped relatives of it (the same frames with
-their harmonics tilted, rippled, rebalanced, given a formant, turned in phase;
-as loud as the original, the fundamental within 6 dB of where the table has
-it), at a position that drifts around a ring of four and is pushed on by every
-note. The relatives are made while you play: a background thread keeps making
-up new ones, each from a number nobody has used, and each goes into a slot of
-the ring that no voice is reading. So the shape a table is wandering toward is
-always one it has never been, nothing repeats, and nothing is swapped while it
-can be heard. A table starts on the three relatives it was built with and is
-all new within one turn. Level 1 blends 15% of the way and takes minutes a
-turn; level 5 goes all the way and, played, reaches a new shape every few
-seconds. The Shape displays draw the living wave. Around that, slow noise plus
-a nudge on every note moves eighteen knobs a little, as an offset layer. Off
-is the preset exactly. It saves with the preset.
+**Life** (Off, 1 to 5; on Home and in the header) makes a sound move as it
+plays, and nearly all of that movement is inside the wavetable. Each
+oscillator's table drifts: every harmonic has its own slow rise and fall and
+its own quicker flutter, its phase turns, two formants wander up and down the
+series and come and go, the even harmonics breathe against the odd ones, and
+where a table has little above its fundamental (a sine, a soft saw) new
+harmonics appear and fade. No two harmonics move together and nothing comes
+back round, so it is never a sweep from one shape to another. The fundamental
+stays within 4 dB of its share and the wave stays as loud as the table where
+it is heard (the low harmonics, which are what a closed filter passes).
 
-**Freeze** (beside Life) holds the tables where they are: the two shapes each
-oscillator sits between, how far between, and where the Morphs and A's warp
-had drifted to. Every note then reads the same wave, while the rest of Life
-goes on. A shape is only a number, so the hold is a few numbers kept with the
-project and the patch; loaded another day, in another copy, it is the same
-wave sample for sample. Click again and the tables move on from there.
-(`Source/LifeShapes.h`; `StacksTests` "life shapes"; `StacksUiKit
---freeze-check` runs it in the real plug-in.)
+A background thread makes the drift's next keyframes one after another (six a
+second of drift for a built-in table, 0.3 ms each) and the audio thread
+carries them on a ring of four: voices read between the two the position is
+between, each new keyframe goes into the slot behind them, and the position
+waits rather than run into one that has not arrived. The drift runs at half
+speed at level 1 and blends 15% of the way; at 5 it runs at full speed and
+goes all the way. Every note stirs it up for a moment, so playing moves it
+more than holding, and it stands still while nothing sounds. The Shape
+displays draw the living wave. Around that, eighteen knobs wander a little as
+an offset layer, on noise that never repeats: never far enough to be heard as
+a sweep or a fade (the cutoff stays within about a third of an octave, an
+attack within a few tens of percent). Off is the preset exactly. It saves with
+the preset.
+
+**Freeze** (beside Life) holds everything Life is doing: where each table has
+drifted to and where every knob it moves had wandered. Nothing moves until it
+is clicked again, and every note reads the same wave. A place in the drift is
+only a number, so the hold is a few numbers kept with the project and the
+patch; loaded another day, in another copy, it is the same wave sample for
+sample. Let go, the drift carries on from there.
+(`Source/LifeShapes.h`, the walk in `Source/Wavetable.cpp`; `StacksTests`
+"life" and "life shapes"; `StacksUiKit --freeze-check` runs it in the real
+plug-in, `--life-probe` and `--life-harmonics` play any patch file with Life
+on and print how loud it stays and where each harmonic goes.)
 
 ## The AI Lab
 

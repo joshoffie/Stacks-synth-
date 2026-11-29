@@ -1761,52 +1761,83 @@ static void testLife()
     for (int i = 0; i < kNumParams; ++i) same = same && p.v[i] == base.v[i];
     CHECK (same);
 
-    float minCutoff = 1e9f, maxCutoff = -1e9f;
+    // Level 5 for half an hour with a note every second. Every knob stays in range and within its
+    // allowance; the cutoff never leaves 0.42 of an octave either side of the preset (nothing that
+    // could be heard as a sweep or a fade); and the wander never comes back round: its pattern is
+    // nowhere like itself a while later.
+    float minCutoff = 1e9f, maxCutoff = -1e9f, minAttack = 1e9f, maxAttack = 0.0f;
     bool inRange = true;
-    for (int block = 0; block < 60000; ++block)   // ten minutes at level 5 with a note every second
+    std::vector<float> cutoffPath;
     {
-        p = base;
-        if (block % 94 == 0) life.noteOn();
-        life.apply (p, 5, 512);
-        for (int i = 0; i < kNumParams; ++i)
+        Life wander (20261128);
+        wander.prepare (48000.0);
+        for (int block = 0; block < 42188; ++block)   // 2048 samples each
         {
-            const auto& r = paramRange (i);
-            inRange = inRange && p.v[i] >= r.start - 1.0e-4f && p.v[i] <= r.end + 1.0e-4f;
+            p = base;
+            if (block % 23 == 0) wander.noteOn();
+            wander.apply (p, 5, 2048);
+            for (int i = 0; i < kNumParams; ++i)
+            {
+                const auto& r = paramRange (i);
+                inRange = inRange && p.v[i] >= r.start - 1.0e-4f && p.v[i] <= r.end + 1.0e-4f;
+            }
+            minCutoff = juce::jmin (minCutoff, p.get (P::filter_cutoff)); maxCutoff = juce::jmax (maxCutoff, p.get (P::filter_cutoff));
+            minAttack = juce::jmin (minAttack, p.get (P::aenv_attack)); maxAttack = juce::jmax (maxAttack, p.get (P::aenv_attack));
+            if (block % 12 == 0) cutoffPath.push_back (std::log2 (p.get (P::filter_cutoff)));   // about every half second
         }
-        minCutoff = juce::jmin (minCutoff, p.get (P::filter_cutoff));
-        maxCutoff = juce::jmax (maxCutoff, p.get (P::filter_cutoff));
     }
     CHECK (inRange);
-    CHECK (maxCutoff / minCutoff > 1.5f && maxCutoff / minCutoff < 40.0f);   // it moves, within reason
+    const float octaves = std::log2 (maxCutoff / minCutoff);
+    CHECK (octaves > 0.2f && octaves < 0.85f);                                 // it breathes; it never sweeps
+    CHECK (std::log2 (maxCutoff / base.get (P::filter_cutoff)) < 0.42f && std::log2 (base.get (P::filter_cutoff) / minCutoff) < 0.42f);
+    {
+        // a note never takes much longer to arrive: a pad's half-second attack stays between 0.3 and 0.8 s
+        const auto& r = paramRange ((int) P::aenv_attack);
+        const float at = r.convertTo0to1 (0.5f);
+        CHECK (maxAttack / minAttack < 4.0f && r.convertFrom0to1 (at + 0.04f) < 0.8f && r.convertFrom0to1 (at - 0.04f) > 0.3f);
+    }
     CHECK (p.v[(int) P::oscA_wave] == base.v[(int) P::oscA_wave]);            // choices never move
+    {
+        double mean = 0.0, var = 0.0, strongest = 0.0;
+        for (float v : cutoffPath) mean += v;
+        mean /= (double) cutoffPath.size();
+        for (float v : cutoffPath) var += (v - mean) * (v - mean);
+        for (size_t lag = 80; lag < 480; ++lag)   // 40 seconds to four minutes later
+        {
+            double c = 0.0;
+            for (size_t i = 0; i + lag < cutoffPath.size(); ++i) c += (cutoffPath[i] - mean) * (cutoffPath[i + lag] - mean);
+            strongest = std::max (strongest, std::abs (c / var));
+        }
+        std::printf ("  the cutoff at level 5 over half an hour: %.2f octaves end to end; the attack %.2f to %.2f times the preset's; likeness to itself 40 s to 4 min later at most %.2f (a cycle would be near 1)\n",
+                     octaves, minAttack / base.get (P::aenv_attack), maxAttack / base.get (P::aenv_attack), strongest);
+        CHECK (strongest < 0.45);
+    }
 
     // Life reshapes the tables themselves. Off is the table exactly; each level reaches further; the
-    // position drifts, faster at 5 than at 1, and every note pushes it on without a step.
+    // drift runs at half speed at 1 and full speed at 5, playing stirs it up, and held it stands still.
     CHECK (Life::shapeAmount (0) == 0.0f && Life::shapeAmount (5) == 1.0f);
     for (int l = 1; l <= 5; ++l) CHECK (Life::shapeAmount (l) > Life::shapeAmount (l - 1));
-    auto travel = [&] (int level, bool notes, float& biggestStep)
+    auto drifted = [&] (int level, bool notes, bool held, float& fastest)
     {
-        Life l; l.prepare (48000.0);
+        Life l (77); l.prepare (48000.0);
         SynthParams q = base;
-        l.apply (q, level, 512);
-        const float start = l.shapePosition (0);
-        float last = start; biggestStep = 0.0f;
+        double total = 0.0; fastest = 0.0f;
         for (int block = 0; block < 5625; ++block)   // one minute
         {
             q = base;
             if (notes && block % 47 == 0) l.noteOn();   // two notes a second
-            l.apply (q, level, 512);
-            biggestStep = juce::jmax (biggestStep, std::abs (l.shapePosition (0) - last));
-            last = l.shapePosition (0);
+            l.apply (q, level, 512, held);
+            total += l.walkSeconds (0);
+            fastest = juce::jmax (fastest, l.walkSeconds (0) * 48000.0f / 512.0f);
         }
-        return std::abs (last - start);
+        return (float) total;
     };
-    float step1 = 0.0f, step5 = 0.0f, stepPlayed = 0.0f;
-    const float idle1 = travel (1, false, step1), idle5 = travel (5, false, step5), played5 = travel (5, true, stepPlayed);
-    std::printf ("  table shape travel in a minute (ring of %d): level 1 idle %.2f, level 5 idle %.2f, level 5 played %.2f; largest step per block %.4f\n", Tables::kLifeVariants, idle1, idle5, played5, stepPlayed);
-    CHECK (idle1 > 0.3f && idle5 > 2.0f * idle1);     // it drifts on its own, more at 5
-    CHECK (played5 > idle5 * 1.5f);                    // playing moves it more than idling
-    CHECK (stepPlayed < 0.03f);                        // eased: no audible jump in the blend from one block to the next
+    float f1 = 0.0f, f5 = 0.0f, fPlayed = 0.0f, fHeld = 0.0f;
+    const float idle1 = drifted (1, false, false, f1), idle5 = drifted (5, false, false, f5), played5 = drifted (5, true, false, fPlayed), held5 = drifted (5, true, true, fHeld);
+    std::printf ("  the tables' drift in a minute: level 1 idle %.0f s, level 5 idle %.0f s, level 5 played %.0f s (at most %.1f times real speed); frozen %.0f s\n", idle1, idle5, played5, fPlayed, held5);
+    CHECK (idle1 > 20.0f && idle1 < 40.0f && idle5 > 1.6f * idle1 && idle5 < 80.0f);
+    CHECK (played5 > idle5 * 1.5f && fPlayed < 8.0f);   // playing stirs it up
+    CHECK (held5 == 0.0f);
 
     // The variants: as loud as the table, band-limited like it, a different shape, and none of it at amount 0.
     juce::SharedResourcePointer<WavetableBank> bank;
@@ -1845,7 +1876,7 @@ static void testLife()
         CHECK (distance ([&] (float ph) { return designed->read (0, 0.0f, ph); }, [&] (float ph) { return designed->readLife (0.0f, 0.0f, ph, 0.4f, 1.0f); }) > 0.05f);
 }
 
-// Life makes up new shapes while the sound plays, and Freeze holds them.
+// Life: the tables drift while the sound plays, every harmonic on its own path, and Freeze holds them.
 static void testLifeShapes()
 {
     std::printf ("life shapes\n");
@@ -1854,266 +1885,373 @@ static void testLifeShapes()
     const auto& sine = bank->ref (waveNames().indexOf ("Sine"));
     const auto& formant = bank->ref (waveNames().indexOf ("Formant"));
     const size_t span = (size_t) saw.frames * Tables::kLevels * Tables::kStride;
-    auto make = [&] (const TableRef& t, uint32_t idea) { std::vector<float> v ((size_t) t.frames * Tables::kLevels * Tables::kStride); Tables::buildVariant (t.data, t.frames, idea, v.data()); return v; };
+    auto make = [&] (const TableRef& t, uint32_t key) { std::vector<float> v ((size_t) t.frames * Tables::kLevels * Tables::kStride); Tables::buildVariant (t.data, t.frames, key, v.data()); return v; };
+    juce::dsp::FFT fft (11);
+    // the harmonics of one cycle, as magnitudes (index = harmonic number)
+    auto harmonics = [&] (const float* cycle) { std::vector<float> buf ((size_t) Tables::kSize * 2, 0.0f); std::copy (cycle, cycle + Tables::kSize, buf.begin()); fft.performFrequencyOnlyForwardTransform (buf.data()); return buf; };
+    auto frameOf = [] (const std::vector<float>& shape, int frame) { return shape.data() + (size_t) frame * Tables::kLevels * Tables::kStride; };
+    auto frameRms = [] (const float* cycle) { double sq = 0.0; for (int i = 0; i < Tables::kSize; ++i) sq += (double) cycle[i] * cycle[i]; return std::sqrt (sq / Tables::kSize); };
+    auto apartRms = [] (const float* x, const float* y) { double sq = 0.0; for (int i = 0; i < Tables::kSize; ++i) sq += (double) (x[i] - y[i]) * (x[i] - y[i]); return std::sqrt (sq / Tables::kSize); };
 
-    // An idea is a number. The first three are the ones every table is built with; every other number is a
-    // shape of its own, always the same one: as loud as the table, band-limited like it, the note still there.
-    for (uint32_t v = 0; v < LifeShapes::kFixed; ++v)
+    // A shape is a number. The first three are the ones every table is built with. Every other number is a
+    // keyframe of the table's drift: always the same wave for that number, with or without the maker's notes.
+    for (uint32_t v = 0; v < (uint32_t) Tables::kLifeVariants; ++v)
         CHECK (std::memcmp (make (saw, v).data(), saw.fixed + (size_t) v * span, span * sizeof (float)) == 0);
     CHECK (make (saw, 123456u) == make (saw, 123456u));
     {
+        Tables::WalkSource kept;
+        std::vector<float> withNotes (span), again (span);
+        Tables::buildVariant (saw.data, saw.frames, 123456u, withNotes.data(), &kept);
+        Tables::buildVariant (saw.data, saw.frames, 123456u, again.data(), &kept);
+        CHECK (withNotes == make (saw, 123456u) && again == withNotes);
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
-        for (uint32_t i = 0; i < 20; ++i) make (saw, 1000u + i);
-        std::printf ("  making one new shape of a built-in table takes %.1f ms on the maker's thread (%.0f KB)\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 20.0, (double) (span * sizeof (float)) / 1024.0);
+        for (uint32_t i = 0; i < 40; ++i) Tables::buildVariant (saw.data, saw.frames, 5000u + i, again.data(), &kept);
+        std::printf ("  making one keyframe of a built-in table takes %.2f ms on the maker's thread (%.0f KB, written over the one before last)\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 40.0, (double) (span * sizeof (float)) / 1024.0);
     }
+
+    // What a keyframe is: as loud as the table where it is heard, the note still under it, band-limited like
+    // the table, and not the table.
     {
-        juce::dsp::FFT fft (11);
-        auto frameRms = [] (const float* cycle) { double sq = 0.0; for (int i = 0; i < Tables::kSize; ++i) sq += (double) cycle[i] * cycle[i]; return std::sqrt (sq / Tables::kSize); };
-        auto harmonic = [&] (const float* cycle, int k) { std::vector<float> buf ((size_t) Tables::kSize * 2, 0.0f); std::copy (cycle, cycle + Tables::kSize, buf.begin()); fft.performFrequencyOnlyForwardTransform (buf.data()); return buf[(size_t) k]; };
-        for (const auto* table : { &saw, &sine, &formant })
-        {
-            std::printf ("  a table's own three, fundamental against the table:");
-            for (uint32_t v = 0; v < LifeShapes::kFixed; ++v)
-                for (int frame : { 0, table->frames - 1 })
-                    std::printf (" %+.1f", 20.0 * std::log10 ((harmonic (table->fixed + ((size_t) v * table->frames + (size_t) frame) * Tables::kLevels * Tables::kStride, 1) + 1.0e-9) / (harmonic (table->data + (size_t) frame * Tables::kLevels * Tables::kStride, 1) + 1.0e-9)));
-            std::printf (" dB\n");
-        }
         juce::Random r (99);
-        double worstLevel = 0.0, lowestFundamental = 0.0, highestFundamental = 0.0, sumFundamental = 0.0, leastDifferent = 1e9, worstBand = -200.0;
+        double worstHeard = 0.0, worstWhole = 0.0, lowestFundamental = 0.0, highestFundamental = 0.0, leastDifferent = 1e9, worstBand = -200.0;
+        auto heardLevel = [&] (const float* cycle) { const auto h = harmonics (cycle); double e = 0.0; for (int k = 1; k < 1024; ++k) e += (double) h[(size_t) k] * h[(size_t) k] / (1.0 + (k / 6.0) * (k / 6.0)); return std::sqrt (e); };
         int n = 0;
         for (const auto* table : { &saw, &sine, &formant })
             for (int trial = 0; trial < 60; ++trial)
             {
-                const uint32_t idea = (uint32_t) r.nextInt() | 4u;
-                const auto shape = make (*table, idea);
+                const uint32_t key = 4096u + (uint32_t) r.nextInt (0x3fff0000);
+                const auto shape = make (*table, key);
                 const int frame = trial % table->frames;
                 const float* base = table->data + (size_t) frame * Tables::kLevels * Tables::kStride;
-                const float* mine = shape.data() + (size_t) frame * Tables::kLevels * Tables::kStride;
-                worstLevel = std::max (worstLevel, std::abs (20.0 * std::log10 (frameRms (mine) / frameRms (base))));
-                if (harmonic (base, 1) > 0.03 * frameRms (base) * Tables::kSize)   // where the table has a fundamental to speak of (a formant swept high has none)
+                const float* mine = frameOf (shape, frame);
+                worstWhole = std::max (worstWhole, std::abs (20.0 * std::log10 (frameRms (mine) / frameRms (base))));
+                worstHeard = std::max (worstHeard, std::abs (20.0 * std::log10 (heardLevel (mine) / heardLevel (base))));
+                const auto hb = harmonics (base), hm = harmonics (mine);
+                if (hb[1] > 0.03 * frameRms (base) * Tables::kSize)   // where the table has a fundamental to speak of (a formant swept high has none)
                 {
-                    const double fundamental = 20.0 * std::log10 ((harmonic (mine, 1) + 1.0e-9) / (harmonic (base, 1) + 1.0e-9));
-                    lowestFundamental = std::min (lowestFundamental, fundamental); highestFundamental = std::max (highestFundamental, fundamental); sumFundamental += fundamental; ++n;
+                    const double fundamental = 20.0 * std::log10 ((hm[1] + 1.0e-9) / (hb[1] + 1.0e-9));
+                    lowestFundamental = std::min (lowestFundamental, fundamental); highestFundamental = std::max (highestFundamental, fundamental); ++n;
                 }
-                double diff = 0.0; for (int i = 0; i < Tables::kSize; ++i) diff += std::abs (mine[i] - base[i]);
-                leastDifferent = std::min (leastDifferent, diff / Tables::kSize);
-                // level 7 holds eight harmonics, whatever the idea did
-                std::vector<float> buf ((size_t) Tables::kSize * 2, 0.0f);
-                std::copy (mine + 7 * Tables::kStride, mine + 7 * Tables::kStride + Tables::kSize, buf.begin());
-                fft.performFrequencyOnlyForwardTransform (buf.data());
+                leastDifferent = std::min (leastDifferent, apartRms (mine, base) / frameRms (base));
+                const auto h7 = harmonics (mine + 7 * Tables::kStride);   // level 7 holds eight harmonics, wherever the drift is
                 float peak = 1.0e-9f, above = 0.0f;
-                for (int k = 1; k <= 8; ++k) peak = std::max (peak, buf[(size_t) k]);
-                for (int k = 9; k < 1024; ++k) above = std::max (above, buf[(size_t) k]);
+                for (int k = 1; k <= 8; ++k) peak = std::max (peak, h7[(size_t) k]);
+                for (int k = 9; k < 1024; ++k) above = std::max (above, h7[(size_t) k]);
                 worstBand = std::max (worstBand, 20.0 * std::log10 (above / peak + 1.0e-12));
             }
-        std::printf ("  180 made-up shapes of Saw, Sine and Formant: level within %.2f dB of the table, the fundamental %+.1f .. %+.1f dB (mean %+.1f over %d), least different %.3f, above the band %.0f dB\n",
-                     worstLevel, lowestFundamental, highestFundamental, sumFundamental / juce::jmax (1, n), n, leastDifferent, worstBand);
-        CHECK (worstLevel < 0.5);
-        CHECK (lowestFundamental > -6.5 && highestFundamental < 6.5);   // the body stays: within 6 dB of where the table has it
-        CHECK (leastDifferent > 0.01);
+        std::printf ("  180 keyframes of Saw, Sine and Formant: as loud as the table where it is heard within %.2f dB (within %.1f dB over the whole band), the fundamental %+.1f .. %+.1f dB (%d frames), nearest to the table %.2f of its size, above the band %.0f dB\n",
+                     worstHeard, worstWhole, lowestFundamental, highestFundamental, n, leastDifferent, worstBand);
+        CHECK (worstHeard < 3.1 && worstWhole < 3.1);
+        CHECK (lowestFundamental > -5.0 && highestFundamental < 5.0);   // the body stays
+        CHECK (leastDifferent > 0.05);
         CHECK (worstBand < -60.0);
-        CHECK (make (saw, 5u) != make (saw, 6u));
     }
 
-    // The ring. The maker runs between blocks here (in the plug-in it is a thread), the position moves the way
-    // Life moves it at level 5 under fast playing, turning back now and then. No slot a voice can be reading
-    // ever changes, every shape heard is a new one, and nothing piles up.
-    auto usedBy = [] (float pos, bool used[LifeShapes::kRing])
+    // The drift. Neighbouring keyframes are a small step apart (so the blend between them is the drift, as
+    // loud as either), it keeps going somewhere new, the harmonics do not move together, and a table with
+    // nothing above its fundamental grows harmonics that come and go.
+    {
+        const uint32_t from = 70000u;
+        const int count = 600;   // a hundred seconds of drift
+        std::vector<std::vector<float>> gains ((size_t) count);   // harmonics 1..10 of frame 5, dB against the table
+        const float* base = saw.data + (size_t) 5 * Tables::kLevels * Tables::kStride;
+        const auto hb = harmonics (base);
+        std::vector<float> last, first;
+        double biggestStep = 0.0, meanStep = 0.0, worstBlend = 0.0;
+        std::vector<std::vector<float>> every60;
+        for (int i = 0; i < count; ++i)
+        {
+            const auto shape = make (saw, from + (uint32_t) i);
+            const float* mine = frameOf (shape, 5);
+            const auto hm = harmonics (mine);
+            for (int k = 1; k <= 10; ++k) gains[(size_t) i].push_back (20.0f * std::log10 ((hm[(size_t) k] + 1.0e-9f) / (hb[(size_t) k] + 1.0e-9f)));
+            std::vector<float> cycle (mine, mine + Tables::kSize);
+            if (! last.empty())
+            {
+                const double step = apartRms (cycle.data(), last.data()) / frameRms (base);
+                biggestStep = std::max (biggestStep, step); meanStep += step / (count - 1);
+                std::vector<float> between ((size_t) Tables::kSize);
+                for (int j = 0; j < Tables::kSize; ++j) between[(size_t) j] = 0.5f * (cycle[(size_t) j] + last[(size_t) j]);
+                worstBlend = std::max (worstBlend, std::abs (20.0 * std::log10 (frameRms (between.data()) / (0.5 * (frameRms (cycle.data()) + frameRms (last.data()))))));
+            }
+            if (i % 60 == 0) every60.push_back (cycle);
+            last = cycle;
+        }
+        double nearestFar = 1e9;
+        for (size_t x = 0; x < every60.size(); ++x)
+            for (size_t y = x + 1; y < every60.size(); ++y)
+                nearestFar = std::min (nearestFar, apartRms (every60[x].data(), every60[y].data()) / frameRms (base));
+        // how alike two harmonics' paths are: 1 would be moving together
+        auto likeness = [&] (int ka, int kb)
+        {
+            double ma = 0.0, mb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0;
+            for (const auto& g : gains) { ma += g[(size_t) ka - 1]; mb += g[(size_t) kb - 1]; }
+            ma /= count; mb /= count;
+            for (const auto& g : gains) { const double x = g[(size_t) ka - 1] - ma, y = g[(size_t) kb - 1] - mb; saa += x * x; sbb += y * y; sab += x * y; }
+            return sab / std::sqrt (saa * sbb + 1.0e-12);
+        };
+        double alike = 0.0; int pairs = 0;
+        for (int ka = 2; ka <= 10; ++ka) for (int kb = ka + 1; kb <= 10; ++kb) { alike += std::abs (likeness (ka, kb)); ++pairs; }
+        alike /= pairs;
+        float widest = 0.0f, narrowest = 1e9f, fundamentalRange = 0.0f;
+        for (int k = 1; k <= 10; ++k)
+        {
+            float lo = 1e9f, hi = -1e9f;
+            for (const auto& g : gains) { lo = std::min (lo, g[(size_t) k - 1]); hi = std::max (hi, g[(size_t) k - 1]); }
+            if (k == 1) fundamentalRange = hi - lo;
+            else { widest = std::max (widest, hi - lo); narrowest = std::min (narrowest, hi - lo); }
+        }
+        std::printf ("  a hundred seconds of a saw's drift: a keyframe is %.3f of the wave from the last (at most %.3f), the blend between two within %.2f dB of them; ten seconds apart no two are nearer than %.2f; harmonics 2 to 10 each range over %.0f to %.0f dB (the fundamental %.1f), and move alike by %.2f (1 = together)\n",
+                     meanStep, biggestStep, worstBlend, nearestFar, narrowest, widest, fundamentalRange, alike);
+        CHECK (biggestStep < 0.25 && meanStep < 0.12);       // a small step
+        CHECK (worstBlend < 0.3);                            // halfway between two keyframes is as loud as they are: no dip to pass through
+        CHECK (nearestFar > 3.0 * meanStep);                 // it goes somewhere, and not back
+        CHECK (narrowest > 6.0f && fundamentalRange < 8.0f); // every harmonic really moves; the note holds
+        CHECK (alike < 0.45);                                // each on its own
+
+        float most = -200.0f, least = 0.0f;
+        const float* pure = sine.data;   // frame 0: a sine
+        for (int i = 0; i < 300; i += 3)
+        {
+            const auto shape = make (sine, from + (uint32_t) i);
+            const auto h = harmonics (frameOf (shape, 0));
+            const float second = 20.0f * std::log10 ((h[2] + 1.0e-9f) / (h[1] + 1.0e-9f));
+            most = std::max (most, second); least = std::min (least, second);
+        }
+        const auto hp = harmonics (pure);
+        std::printf ("  a pure sine (second harmonic %.0f dB) drifting for fifty seconds: its second harmonic comes and goes between %.0f and %.0f dB\n", 20.0f * std::log10 ((hp[2] + 1.0e-9f) / (hp[1] + 1.0e-9f)), least, most);
+        CHECK (most > -20.0f && least < -30.0f);
+    }
+
+    // The ring. The maker runs between blocks here (in the plug-in it is a thread). Played as fast as Life
+    // ever moves it, the voices always read two neighbouring keyframes that are there, no slot they can be
+    // reading ever changes, the position only goes forward, and nothing piles up. With the maker far too
+    // slow, the drift waits for it instead of running into nothing.
+    const auto now = [] { return juce::Time::getMillisecondCounter(); };
+    const float blockSeconds = 512.0f / 48000.0f;
+    auto window = [] (float pos, bool used[LifeShapes::kRing])
     {
         for (int i = 0; i < LifeShapes::kRing; ++i) used[i] = false;
-        for (int i = (int) std::floor (pos); i <= (int) std::floor (pos + LifeShapes::kSpread) + 1; ++i) used[((i % LifeShapes::kRing) + LifeShapes::kRing) % LifeShapes::kRing] = true;
+        for (int i = (int) std::floor (pos); i <= (int) std::floor (pos + LifeShapes::kSpread) + 1; ++i) used[i % LifeShapes::kRing] = true;
     };
-    const auto now = [] { return juce::Time::getMillisecondCounter(); };
+    auto keyAt = [] (const LifeShapes& shapes, float pos) { const uint32_t k = shapes.ideaShown (0, (int) pos); return k == LifeShapes::kNone ? -1.0 : (double) k + (double) (pos - std::floor (pos)); };
+    for (int serveEvery : { 1, 30 })
     {
         LifeShapes shapes;
         shapes.seed (7);
         LifeRing ring, before;
-        juce::Random r (5);
-        float pos = 0.3f, lastPos = pos;
-        bool swappedInUse = false, fixedAfterFirstTurn = false, repeated = false, positionKept = true;
-        int mostAlive = 0;
-        std::vector<uint32_t> heard;
-        uint32_t lastInSlot[LifeShapes::kRing] { 0, 1, 2, 1 };
-        for (int block = 0; block < 12000; ++block)   // 512 samples each: over two minutes, 45 slots of travel
+        bool swappedInUse = false, gap = false, wentBack = false, plainBeforeReady = true;
+        int mostAlive = 0, readyAfter = -1;
+        double firstKey = -1.0, lastKey = -1.0;
+        float lastPos = 0.0f;
+        for (int block = 0; block < 6000; ++block)   // over a minute
         {
-            pos += 0.35f * 512.0f / 48000.0f;
-            if (block % 60 == 59) pos -= 0.03f * r.nextFloat();   // a note pushed it back a little
-            const float at = shapes.tick (0, &saw, pos, nullptr, 0.0f, ring);
+            const float pos = shapes.tick (0, &saw, 20.0f * blockSeconds, blockSeconds, nullptr, ring);
             shapes.heartbeat (now());
-            positionKept = positionKept && at == pos;   // free, the ring reads where Life says
-            bool usedNow[LifeShapes::kRing], usedBefore[LifeShapes::kRing];
-            usedBy (pos, usedNow); usedBy (lastPos, usedBefore);
-            for (int i = 0; i < LifeShapes::kRing; ++i)
+            if (ring.gain <= 0.0f)
+                for (int i = 0; i < LifeShapes::kRing && readyAfter < 0; ++i) plainBeforeReady = plainBeforeReady && (ring.slot[i] == saw.data || shapes.ideaShown (0, i) != LifeShapes::kNone);
+            if (ring.gain > 0.0f)
             {
-                if (block > 0 && ring.slot[i] != before.slot[i] && (usedNow[i] || usedBefore[i])) swappedInUse = true;
-                const uint32_t idea = shapes.ideaShown (0, i);
-                if (usedNow[i] && idea != lastInSlot[i])
-                {
-                    if (idea >= LifeShapes::kFixed) { if (std::find (heard.begin(), heard.end(), idea) != heard.end()) repeated = true; heard.push_back (idea); }
-                    lastInSlot[i] = idea;
-                }
-                if (usedNow[i] && idea < LifeShapes::kFixed && pos > 0.3f + 5.0f) fixedAfterFirstTurn = true;
+                if (readyAfter < 0) readyAfter = block;
+                bool usedNow[LifeShapes::kRing], usedBefore[LifeShapes::kRing];
+                window (pos, usedNow); window (lastPos, usedBefore);
+                for (int i = 0; i < LifeShapes::kRing; ++i)   // a slot the voices were reading last block must be the same wave this block (one they only now reach may have just arrived)
+                    if (lastKey >= 0.0 && ring.slot[i] != before.slot[i] && usedBefore[i]) swappedInUse = true;
+                juce::ignoreUnused (usedNow);
+                const int s0 = (int) pos;
+                const uint32_t k0 = shapes.ideaShown (0, s0), k1 = shapes.ideaShown (0, s0 + 1), k2 = shapes.ideaShown (0, s0 + 2);
+                gap = gap || k0 == LifeShapes::kNone || k1 != k0 + 1u || (pos - (float) s0 + LifeShapes::kSpread >= 1.0f && k2 != k0 + 2u);
+                const double key = keyAt (shapes, pos);
+                if (firstKey < 0.0) firstKey = key;
+                wentBack = wentBack || key < lastKey - 1.0e-4;
+                lastKey = key;
             }
             before = ring; lastPos = pos;
-            if (block % 3 == 0) shapes.serve();
+            if (block % serveEvery == 0) shapes.serve();
             mostAlive = std::max (mostAlive, shapes.shapesAlive());
         }
-        std::printf ("  two minutes of fast playing at level 5: %.1f slots travelled, %d new shapes heard, at most %d in memory\n", pos - 0.3f, (int) heard.size(), mostAlive);
-        CHECK (ring.table == &saw && positionKept);
-        CHECK (! swappedInUse);                         // never a step
-        CHECK (! repeated);                             // never the same shape twice
-        CHECK (! fixedAfterFirstTurn);                  // past the first turn of the ring it is all new
-        CHECK ((float) heard.size() > pos - 0.3f - 4.0f);   // a new shape for every slot of travel
-        CHECK (mostAlive <= LifeShapes::kRing + 2);
+        std::printf ("  a minute of the hardest playing, the maker run every %d block%s: ready after %d blocks, %.0f keyframes travelled, at most %d shapes in memory\n",
+                     serveEvery, serveEvery == 1 ? "" : "s", readyAfter, lastKey - firstKey, mostAlive);
+        CHECK (ring.table == &saw && plainBeforeReady);     // until its first keyframes are here, the table itself
+        CHECK (readyAfter >= 0 && readyAfter <= 4 * serveEvery + 2);
+        CHECK (firstKey >= (double) shapes.homeKey (0) && firstKey < (double) shapes.homeKey (0) + 1.0);   // each oscillator starts where its own drift starts
+        CHECK (! swappedInUse);                             // never a step
+        CHECK (! gap);                                      // always two neighbours that are there
+        CHECK (! wentBack);
+        CHECK (mostAlive <= LifeShapes::kRing + 3);
+        if (serveEvery == 1) CHECK (lastKey - firstKey > 1200.0);                            // twenty a second, kept up with
+        else                 CHECK (lastKey - firstKey > 150.0 && lastKey - firstKey < 260.0);   // as fast as the maker allows, and no faster
 
-        // Another table: the ring starts again from that table's own three, at once, and lets the old shapes go.
-        shapes.tick (0, &sine, pos, nullptr, 0.0f, ring);
-        CHECK (ring.table == &sine);
-        bool own = true;
-        for (int i = 0; i < LifeShapes::kRing; ++i) own = own && ring.slot[i] >= sine.fixed && ring.slot[i] < sine.fixed + (size_t) LifeShapes::kFixed * span;
-        CHECK (own);
-        shapes.heartbeat (now()); shapes.serve();
-        CHECK (shapes.shapesAlive() <= 1);
-        // Life off: everything is let go.
-        shapes.tick (0, nullptr, pos, nullptr, 0.0f, ring);
-        shapes.serve();
-        CHECK (ring.table == nullptr && shapes.shapesAlive() == 0);
+        if (serveEvery == 1)
+        {
+            // Another table: its drift starts again from the table itself, and lets the old shapes go.
+            shapes.tick (0, &sine, 20.0f * blockSeconds, blockSeconds, nullptr, ring);
+            CHECK (ring.table == &sine && ring.gain == 0.0f);
+            bool own = true;
+            for (int i = 0; i < LifeShapes::kRing; ++i) own = own && ring.slot[i] == sine.data;
+            CHECK (own);
+            // eased in over a quarter of a second while something sounds; at once when nothing does
+            int blocksToFull = 0;
+            for (int block = 0; block < 200 && ring.gain < 1.0f; ++block) { shapes.heartbeat (now()); shapes.serve(); shapes.tick (0, &sine, 0.0f, blockSeconds, nullptr, ring); ++blocksToFull; }
+            CHECK (ring.gain == 1.0f && blocksToFull > 20 && blocksToFull < 40);
+            shapes.tick (0, &saw, 0.0f, blockSeconds, nullptr, ring, false);
+            for (int block = 0; block < 4; ++block) { shapes.heartbeat (now()); shapes.serve(); shapes.tick (0, &saw, 0.0f, blockSeconds, nullptr, ring, false); }
+            CHECK (ring.gain == 1.0f);
+            // Life off: everything is let go.
+            shapes.tick (0, nullptr, 0.0f, blockSeconds, nullptr, ring);
+            shapes.serve(); shapes.serve();
+            CHECK (ring.table == nullptr && shapes.shapesAlive() == 0);
+        }
     }
 
-    // Freeze. A hold is two ideas and how far between them. Held where it plays, nothing moves and nothing
-    // arrives. Loaded into a fresh copy (a saved patch, another day) the ring comes to carry the very same
-    // shapes, on whatever table the oscillator plays.
+    // Freeze. A hold is a keyframe and how far past it. Pressed while it plays, nothing moves, nothing fades
+    // and nothing more is made. Loaded into a fresh copy (a saved patch, another day) the ring comes to carry
+    // the very same waves, on whatever table the oscillator plays. Arriving on a ring that is somewhere else
+    // while a note sounds, the ring eases out before anything under it changes.
     {
         LifeShapes shapes;
         shapes.seed (11);
         LifeRing ring;
-        float pos = 0.2f;
+        float pos = 0.0f;
         for (int block = 0; block < 2500; ++block)
         {
-            pos += 0.35f * 512.0f / 48000.0f;
-            shapes.tick (0, &saw, pos, nullptr, 0.0f, ring);
-            shapes.heartbeat (now());
-            if (block % 3 == 0) shapes.serve();
+            pos = shapes.tick (0, &saw, 9.0f * blockSeconds, blockSeconds, nullptr, ring);
+            shapes.heartbeat (now()); shapes.serve();
         }
-        const float onRing = pos - (float) LifeShapes::kRing * std::floor (pos / (float) LifeShapes::kRing);
-        const int slot = (int) onRing;
-        const float t = onRing - (float) slot;
-        const uint32_t hold[2] = { shapes.ideaShown (0, slot), shapes.ideaShown (0, slot + 1) };
-        CHECK (hold[0] >= LifeShapes::kFixed && hold[1] >= LifeShapes::kFixed);
+        const int slot = (int) pos;
+        const LifeShapes::Hold hold { shapes.ideaShown (0, slot), pos - (float) slot };
+        CHECK (hold.key != LifeShapes::kNone && hold.key > shapes.homeKey (0) + 100u);
         const auto kept = ring;
-        const float heldAt = shapes.tick (0, &saw, pos, hold, t, ring);
-        CHECK (std::abs (heldAt - ((float) slot + t)) < 1.0e-5f);
-        bool moved = false;
+        const float heldAt = shapes.tick (0, &saw, 9.0f * blockSeconds, blockSeconds, &hold, ring);
+        CHECK (std::abs (heldAt - pos) < 1.0e-5f && ring.gain == 1.0f);
+        bool moved = false, faded = false;
+        const int aliveHeld = shapes.shapesAlive();
         for (int block = 0; block < 600; ++block)
         {
-            shapes.tick (0, &saw, pos + 0.01f * (float) block, hold, t, ring);   // whatever Life says, the hold decides
+            const float at = shapes.tick (0, &saw, 20.0f * blockSeconds, blockSeconds, &hold, ring);   // whatever Life says, the hold decides
             shapes.heartbeat (now()); shapes.serve();
-            for (int i = 0; i < LifeShapes::kRing; ++i) moved = moved || ring.slot[i] != kept.slot[i];
+            moved = moved || std::abs (at - heldAt) > 1.0e-6f;
+            for (int i = slot; i <= slot + 2; ++i) moved = moved || ring.slot[i % LifeShapes::kRing] != kept.slot[i % LifeShapes::kRing];
+            faded = faded || ring.gain < 1.0f;
         }
-        CHECK (! moved);
-        CHECK (std::memcmp (ring.slot[slot], make (saw, hold[0]).data(), span * sizeof (float)) == 0);
+        CHECK (! moved && ! faded);
+        CHECK (shapes.shapesAlive() <= aliveHeld + 1);
+        CHECK (std::memcmp (ring.slot[slot], make (saw, hold.key).data(), span * sizeof (float)) == 0);
 
         LifeShapes fresh;
         fresh.seed (12345);
         LifeRing loaded;
-        const float at = fresh.tick (0, &saw, 2.7f, hold, t, loaded);
-        CHECK (std::abs (at - t) < 1.0e-5f);                    // slots 0 and 1, the same distance between
-        for (int i = 0; i < 4; ++i) { fresh.heartbeat (now()); fresh.serve(); fresh.tick (0, &saw, 2.7f, hold, t, loaded); }
-        CHECK (std::memcmp (loaded.slot[0], ring.slot[slot], span * sizeof (float)) == 0);
-        CHECK (std::memcmp (loaded.slot[1], ring.slot[(slot + 1) % LifeShapes::kRing], span * sizeof (float)) == 0);
-        CHECK (fresh.shapesAlive() == 2);                       // nothing new while it is held
-        // the oscillator is given another table: the same two ideas, of that table
-        for (int i = 0; i < 4; ++i) { fresh.tick (0, &formant, 2.7f, hold, t, loaded); fresh.heartbeat (now()); fresh.serve(); }
-        fresh.tick (0, &formant, 2.7f, hold, t, loaded);
-        CHECK (loaded.table == &formant);
-        CHECK (std::memcmp (loaded.slot[0], make (formant, hold[0]).data(), span * sizeof (float)) == 0);
-        CHECK (std::memcmp (loaded.slot[1], make (formant, hold[1]).data(), span * sizeof (float)) == 0);
-        // a hold on a table's own three needs nothing made
-        const uint32_t own[2] = { 1, 2 };
-        LifeShapes plain;
-        LifeRing r3;
-        const float ownAt = plain.tick (0, &saw, 0.0f, own, 0.25f, r3);
-        CHECK (std::abs (ownAt - 1.25f) < 1.0e-5f && r3.slot[1] == saw.fixed + span && r3.slot[2] == saw.fixed + 2 * span);
-        plain.heartbeat (now());
-        CHECK (! plain.serve());
-        // let go: the ring moves on from there and new shapes arrive again
-        float free = at;
-        std::set<uint32_t> after;
+        float at = fresh.tick (0, &saw, 0.0f, blockSeconds, &hold, loaded, false);
+        CHECK (std::abs (at - ((float) (hold.key % (uint32_t) LifeShapes::kRing) + hold.t)) < 1.0e-5f && loaded.gain == 0.0f);
+        int blocksToReady = 0;
+        for (int i = 0; i < 12 && loaded.gain < 1.0f; ++i) { fresh.heartbeat (now()); fresh.serve(); at = fresh.tick (0, &saw, 0.0f, blockSeconds, &hold, loaded, false); ++blocksToReady; }
+        CHECK (loaded.gain == 1.0f && blocksToReady <= 4);   // nothing sounding: there as soon as its keyframes are
+        const int s0 = (int) (hold.key % (uint32_t) LifeShapes::kRing);
+        CHECK (std::memcmp (loaded.slot[s0], ring.slot[slot], span * sizeof (float)) == 0);
+        CHECK (std::memcmp (loaded.slot[(s0 + 1) % LifeShapes::kRing], ring.slot[(slot + 1) % LifeShapes::kRing], span * sizeof (float)) == 0);
+        for (int i = 0; i < 20; ++i) { fresh.heartbeat (now()); fresh.serve(); fresh.tick (0, &saw, 0.0f, blockSeconds, &hold, loaded, false); }
+        CHECK (fresh.shapesAlive() <= LifeShapes::kRing);     // what the hold needs and the one after, nothing more
+        // the oscillator is given another table: the same place in the drift, of that table
+        for (int i = 0; i < 6; ++i) { fresh.tick (0, &formant, 0.0f, blockSeconds, &hold, loaded, false); fresh.heartbeat (now()); fresh.serve(); }
+        fresh.tick (0, &formant, 0.0f, blockSeconds, &hold, loaded, false);
+        CHECK (loaded.table == &formant && loaded.gain == 1.0f);
+        CHECK (std::memcmp (loaded.slot[s0], make (formant, hold.key).data(), span * sizeof (float)) == 0);
+        CHECK (std::memcmp (loaded.slot[(s0 + 1) % LifeShapes::kRing], make (formant, hold.key + 1u).data(), span * sizeof (float)) == 0);
+
+        // a hold somewhere else arrives while a note sounds: out first, then moved, then in
+        const LifeShapes::Hold elsewhere { hold.key + 5000u, 0.3f };
+        bool changedWhileHeard = false, arrived = false;
+        int blocksOut = 0;
+        LifeRing was = loaded;
+        for (int block = 0; block < 120; ++block)
+        {
+            const float where = fresh.tick (0, &formant, 0.0f, blockSeconds, &elsewhere, loaded, true);
+            fresh.heartbeat (now()); fresh.serve();
+            if (! arrived && std::abs (where - ((float) (elsewhere.key % (uint32_t) LifeShapes::kRing) + elsewhere.t)) < 1.0e-5f) { arrived = true; blocksOut = block; CHECK (loaded.gain == 0.0f); }
+            if (! arrived && loaded.gain > 0.0f)
+                for (int i = 0; i < LifeShapes::kRing; ++i) changedWhileHeard = changedWhileHeard || loaded.slot[i] != was.slot[i];
+        }
+        CHECK (arrived && ! changedWhileHeard && blocksOut >= 5 && blocksOut <= 12);   // 30 ms to ease out and 50 ms of nobody reading it
+        CHECK (loaded.gain == 1.0f);
+        CHECK (std::memcmp (loaded.slot[(int) (elsewhere.key % (uint32_t) LifeShapes::kRing)], make (formant, elsewhere.key).data(), span * sizeof (float)) == 0);
+
+        // let go: the drift carries on from exactly there
+        const double heldKey = keyAt (fresh, fresh.tick (0, &formant, 0.0f, blockSeconds, &elsewhere, loaded, true));
+        const double oneOn = keyAt (fresh, fresh.tick (0, &formant, 9.0f * blockSeconds, blockSeconds, nullptr, loaded, true));
+        CHECK (oneOn >= heldKey && oneOn - heldKey < 0.2);
+        double later = oneOn;
         for (int block = 0; block < 3000; ++block)
         {
-            free += 0.35f * 512.0f / 48000.0f;
-            fresh.tick (0, &formant, free, nullptr, 0.0f, loaded);
-            fresh.heartbeat (now());
-            if (block % 3 == 0) fresh.serve();
-            for (int i = 0; i < LifeShapes::kRing; ++i) after.insert (fresh.ideaShown (0, i));
+            fresh.heartbeat (now()); fresh.serve();
+            later = keyAt (fresh, fresh.tick (0, &formant, 9.0f * blockSeconds, blockSeconds, nullptr, loaded, true));
         }
-        CHECK (after.size() > 8);
-        CHECK (fresh.shapesAlive() <= LifeShapes::kRing + 2);
+        CHECK (later - heldKey > 200.0);
+        CHECK (fresh.shapesAlive() <= LifeShapes::kRing + 3);
     }
 
-    // The maker on its own thread, the way the plug-in runs it: shapes arrive while the audio side ticks.
+    // The maker on its own thread, the way the plug-in runs it, at real speed: the hardest playing for two
+    // seconds, and the drift is never kept waiting for long.
     {
         LifeShapes shapes;
         shapes.start();
-        LifeRing ring;
-        float pos = 0.0f;
-        std::set<uint32_t> seen;
-        const auto began = now();
-        while (now() - began < 1500)
+        LifeRing ring, other;
+        double firstKey = -1.0, lastKey = -1.0;
+        const auto began = juce::Time::getMillisecondCounterHiRes();
+        double clock = began;
+        int blocks = 0;
+        while (juce::Time::getMillisecondCounterHiRes() - began < 2000.0)
         {
-            pos += 0.02f;
-            shapes.tick (0, &saw, pos, nullptr, 0.0f, ring);
-            shapes.tick (1, &formant, pos * 0.7f, nullptr, 0.0f, ring);
+            const float pos = shapes.tick (0, &saw, 20.0f * blockSeconds, blockSeconds, nullptr, ring);
+            shapes.tick (1, &formant, 20.0f * blockSeconds, blockSeconds, nullptr, other);
             shapes.heartbeat (now());
-            for (int i = 0; i < LifeShapes::kRing; ++i) if (shapes.ideaShown (0, i) >= LifeShapes::kFixed) seen.insert (shapes.ideaShown (0, i));
+            if (ring.gain > 0.0f) { lastKey = keyAt (shapes, pos); if (firstKey < 0.0) firstKey = lastKey; }
             const auto view = shapes.shown (0, pos, 1.0f);   // what a display would draw, read while the maker works
             CHECK (std::isfinite (view.read (saw, 0.0f, 0.5f, 0.25f)));
-            juce::Thread::sleep (2);
+            ++blocks;
+            clock += 1000.0 * (double) blockSeconds;
+            while (juce::Time::getMillisecondCounterHiRes() < clock) juce::Thread::sleep (1);
         }
-        std::printf ("  the maker on its thread: %d new shapes in a second and a half of very fast travel\n", (int) seen.size());
-        CHECK (seen.size() >= 8);
+        std::printf ("  the maker on its thread at real speed: %.0f keyframes of two oscillators' drift in two seconds of the hardest playing (40 asked for)\n", lastKey - firstKey);
+        CHECK (lastKey - firstKey > 28.0);
     }
 
-    // Life itself while the tables are held: their positions stand still whatever is played, their own knobs
-    // (the Morphs, A's warp) stay where the hold says, everything else keeps wandering; let go, nothing jumps.
+    // Life itself while held: nothing drifts and every knob it moves stays where the hold says, whatever is
+    // played; let go, nothing jumps and it all moves again.
     {
-        Life life;
+        Life life (5);
         life.prepare (48000.0);
         SynthParams base;
         for (int i = 0; i < kNumParams; ++i) base.v[i] = paramSpecs()[(size_t) i].def;
         base.v[(int) P::oscA_morph] = 0.5f;
         SynthParams p = base;
         for (int block = 0; block < 400; ++block) { p = base; if (block % 40 == 0) life.noteOn(); life.apply (p, 5, 512); }
-        const float held[Life::kTableTargets] = { life.tableOffset (0), life.tableOffset (1), life.tableOffset (2), life.tableOffset (3) };
-        life.holdTableOffsets (held);
-        const float where = life.shapePosition (0);
-        const float morphHeld = p.get (P::oscA_morph);
-        bool still = true, morphStill = true;
-        float minCutoff = 1e9f, maxCutoff = 0.0f;
+        float held[Life::kTargets];
+        for (int k = 0; k < Life::kTargets; ++k) held[k] = life.offset (k);
+        life.holdOffsets (held);
+        const SynthParams caught = p;
+        bool still = true;
         for (int block = 0; block < 6000; ++block)
         {
             p = base;
             if (block % 40 == 0) life.noteOn();
             life.apply (p, 5, 512, true);
-            still = still && life.shapePosition (0) == where;
-            morphStill = morphStill && std::abs (p.get (P::oscA_morph) - morphHeld) < 1.0e-5f;
-            minCutoff = std::min (minCutoff, p.get (P::filter_cutoff)); maxCutoff = std::max (maxCutoff, p.get (P::filter_cutoff));
+            still = still && life.walkSeconds (0) == 0.0f;
+            for (int i = 0; i < kNumParams; ++i) still = still && std::abs (p.v[i] - caught.v[i]) <= 1.0e-5f * std::abs (caught.v[i]) + 1.0e-6f;
         }
-        CHECK (still && morphStill);
-        CHECK (maxCutoff / minCutoff > 1.3f);          // the rest of Life goes on
+        CHECK (still);
         p = base; life.apply (p, 5, 512);              // let go
-        CHECK (std::abs (p.get (P::oscA_morph) - morphHeld) < 0.02f);
-        CHECK (std::abs (life.shapePosition (0) - where) < 0.01f);
-        float furthest = 0.0f;
-        for (int block = 0; block < 6000; ++block) { p = base; if (block % 40 == 0) life.noteOn(); life.apply (p, 5, 512); furthest = std::max (furthest, std::abs (life.shapePosition (0) - where)); }
-        CHECK (furthest > 1.0f);                       // and they move again
+        CHECK (std::abs (p.get (P::oscA_morph) - caught.get (P::oscA_morph)) < 0.01f);
+        CHECK (std::abs (std::log2 (p.get (P::filter_cutoff) / caught.get (P::filter_cutoff))) < 0.05f);
+        float furthest = 0.0f; double walked = 0.0;
+        for (int block = 0; block < 6000; ++block) { p = base; if (block % 40 == 0) life.noteOn(); life.apply (p, 5, 512); walked += life.walkSeconds (0); furthest = std::max (furthest, std::abs (std::log2 (p.get (P::filter_cutoff) / caught.get (P::filter_cutoff)))); }
+        CHECK (furthest > 0.05f && walked > 60.0);     // and it moves again
     }
 
     // A hold travels with the patch.
     {
         Patch p;
         CHECK (! p.toJson().contains ("lifeHold"));
-        p.lifeHold = R"json({"shapes":[[3000000001,77,0.25],[0,1,0.5],[12,13,0.75]],"knobs":[0.1,-0.05,0.0,0.02]})json";
+        p.lifeHold = R"json({"shapes":[[3000000001,3000000002,0.25],[4096,4097,0.5],[12,13,0.75]],"knobs":[0.1,-0.05,0.0,0.02]})json";
         const auto q = Patch::fromJson (p.toJson());
         CHECK (q.has_value());
         if (q)
@@ -2124,17 +2262,17 @@ static void testLifeShapes()
         }
     }
 
-    // In the voices. With shapes arriving on the ring (and far faster than Life ever moves it), a held note
-    // keeps its level, its harmonics move, and no arrival is ever a click. Frozen, every note is the same wave.
+    // In the voices. With the drift running as fast as Life ever runs it, a held note keeps its level, its
+    // harmonics move, and no arriving keyframe is ever a click. Frozen, every note is the same wave.
     for (auto* table : { "Saw", "Formant" })
     {
         float levelDb = 0.0f, swing = 0.0f; int made = 0;
-        const float extraJump = lifeJumpRatio (table, levelDb, swing, &made, 1.0f);
-        std::printf ("  living %-8s level %+.1f dB against the plain note, harmonics move %.1f dB every half second, %d new shapes heard, extra jump %.3f of the peak\n", table, levelDb, swing, made, extraJump);
-        CHECK (std::abs (levelDb) < 2.0f && swing > 1.5f && extraJump < 0.1f && made >= 5);
+        const float extraJump = lifeJumpRatio (table, levelDb, swing, &made, 20.0f);
+        std::printf ("  living %-8s level %+.1f dB against the plain note, harmonics move %.1f dB every half second, %d keyframes heard, extra jump %.3f of the peak\n", table, levelDb, swing, made, extraJump);
+        CHECK (std::abs (levelDb) < 2.0f && swing > 1.5f && extraJump < 0.1f && made >= 80);
     }
     const float apart = lifeNoteDifferenceDb (false), together = lifeNoteDifferenceDb (true);
-    std::printf ("  six notes in a row at full Life: their harmonics differ by up to %.1f dB free, %.2f dB frozen\n", apart, together);
+    std::printf ("  six notes in a row at full Life (a table's own three): their harmonics differ by up to %.1f dB free, %.2f dB frozen\n", apart, together);
     CHECK (apart > 1.0f && together < 0.1f);
 }
 

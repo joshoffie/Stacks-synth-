@@ -727,7 +727,7 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
     caption.setFont (StacksLookAndFeel::font (11.0f, true));
     caption.setColour (juce::Label::textColourId, colours::muted);
     caption.setJustificationType (juce::Justification::centredRight);
-    caption.setTooltip ("Life: the sound slowly wanders as you play and nudges a little with every note, so no two bars are quite the same. Off is the preset exactly; 1 is barely there, 5 is a lot.");
+    caption.setTooltip ("Life: the wavetables themselves drift as you play, every harmonic on its own path, stirred up a little by every note, so the sound is never quite the same twice. Off is the preset exactly; 1 is barely there, 5 is a lot.");
     if (! compact) addAndMakeVisible (caption);
     const int count = compact ? 1 : Life::kLevels + 1;
     for (int i = 0; i < count; ++i)
@@ -738,7 +738,7 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
         b->setMouseClickGrabsKeyboardFocus (false);
         b->setColour (juce::TextButton::buttonOnColourId, colours::accent);
         b->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-        b->setTooltip (compact ? "Life: the sound slowly wanders as you play and nudges a little with every note, so no two bars are quite the same. Off is the preset exactly. Click to pick an amount, 1 (barely there) to 5 (a lot)."
+        b->setTooltip (compact ? "Life: the wavetables themselves drift as you play, every harmonic on its own path, stirred up a little by every note, so the sound is never quite the same twice. Off is the preset exactly. Click to pick an amount, 1 (barely there) to 5 (a lot)."
                                : i == 0 ? "Off: the preset exactly" : "Life " + juce::String (i) + (i == 1 ? ": barely there" : i == 5 ? ": a lot" : ""));
         if (compact)
         {
@@ -747,7 +747,7 @@ LifeSwitch::LifeSwitch (juce::AudioProcessorValueTreeState& state, bool isCompac
             b->onClick = [this]
             {
                 juce::PopupMenu menu;
-                menu.addSectionHeader ("Life: the sound slowly wanders as you play");
+                menu.addSectionHeader ("Life: the wavetables drift as you play");
                 menu.addItem (1, "Off: the preset exactly", true, level() == 0);
                 static const char* const names[] = { "1  barely there", "2  gentle", "3  noticeable", "4  restless", "5  a lot" };
                 for (int l = 1; l <= Life::kLevels; ++l) menu.addItem (l + 1, names[l - 1], true, level() == l);
@@ -779,7 +779,7 @@ void LifeSwitch::enableFreeze (std::function<bool()> frozenNow, std::function<vo
     freezeButton.setMouseClickGrabsKeyboardFocus (false);
     freezeButton.setColour (juce::TextButton::buttonOnColourId, colours::accent);
     freezeButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-    freezeButton.setTooltip ("Freeze: holds the wavetables' shapes exactly as they are right now, so the wave you are hearing stays. Life keeps moving everything else. It is saved with the sound; click again to let the tables move on from here.");
+    freezeButton.setTooltip ("Freeze: holds everything Life is doing exactly as it is right now: the waves the tables have drifted to and every knob it has moved. Nothing wanders until you click again, and it is saved with the sound.");
     if (compact)
     {
         styleAsTab (freezeButton);

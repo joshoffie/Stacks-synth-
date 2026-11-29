@@ -6,17 +6,12 @@ namespace stacks
 
 LifeShapes::Osc::Osc()
 {
-    for (int i = 0; i < kRing; ++i)
-    {
-        idea[i] = standIn (i);
-        shownIdea[i].store (standIn (i), std::memory_order_relaxed);
-    }
-    pin[0].store (kNone, std::memory_order_relaxed);
-    pin[1].store (kNone, std::memory_order_relaxed);
+    for (auto& k : shownIdea) k.store (kNone, std::memory_order_relaxed);
 }
 
 LifeShapes::LifeShapes() : juce::Thread ("Stacks Life"), rng (juce::Time::getHighResolutionTicks() ^ (juce::int64) (juce::pointer_sized_int) this)
 {
+    seed (rng.nextInt64());
 }
 
 LifeShapes::~LifeShapes()
@@ -30,9 +25,12 @@ void LifeShapes::start()
         startThread (juce::Thread::Priority::low);
 }
 
+// Every oscillator starts its drift somewhere of its own, a long way from the others.
 void LifeShapes::seed (juce::int64 s)
 {
     rng.setSeed (s);
+    for (auto& o : oscs)
+        o.home.store ((uint32_t) (4096 + rng.nextInt (0x3fff0000)), std::memory_order_relaxed);
 }
 
 void LifeShapes::wake()
@@ -41,24 +39,26 @@ void LifeShapes::wake()
     notify();
 }
 
-// Looks often while a hold is waiting for its shapes (they should be sounding
-// already), every 25 ms while Life is on and playing, rarely otherwise.
+// Looks every few milliseconds while keyframes are being asked for (or a hold
+// was just loaded: its shapes should be sounding already), now and then while
+// Life is on but standing still, rarely otherwise.
 void LifeShapes::run()
 {
     while (! threadShouldExit())
     {
-        if (serve())
-            continue;
-        bool wantedSomewhere = false, held = false;
-        for (auto& s : oscs)
-        {
-            wantedSomewhere = wantedSomewhere || s.wanted.load (std::memory_order_relaxed) != nullptr;
-            held = held || s.pin[0].load (std::memory_order_relaxed) != kNone || s.pin[1].load (std::memory_order_relaxed) != kNone;
-        }
         const auto t = juce::Time::getMillisecondCounter();
+        if (serve())
+        {
+            lastMade = t;
+            continue;
+        }
+        bool wantedSomewhere = false;
+        for (auto& s : oscs)
+            wantedSomewhere = wantedSomewhere || s.wanted.load (std::memory_order_relaxed) != nullptr;
         const bool live = t - lastTick.load (std::memory_order_relaxed) < 500;
         const bool alert = (juce::int32) (alertUntil.load (std::memory_order_relaxed) - t) > 0;
-        wait (alert || (held && live) ? 2 : wantedSomewhere && live ? 25 : 200);
+        const bool busy = t - lastMade < 300;
+        wait (! (wantedSomewhere && live) && ! alert ? 200 : alert || busy ? 2 : 20);
     }
 }
 
@@ -66,11 +66,12 @@ void LifeShapes::run()
 // the last half second: a replaced table outlives that by seconds (retireOld).
 bool LifeShapes::serve()
 {
+    const juce::ScopedLock one (serving);
     bool made = false;
     const bool live = juce::Time::getMillisecondCounter() - lastTick.load (std::memory_order_acquire) < 500;
     for (auto& s : oscs)
     {
-        // what the audio thread has let go of
+        // what the audio thread has let go of: kept to be written over, unless a display is still looking at it
         {
             int start1, size1, start2, size2;
             s.returns.prepareToRead (s.returns.getNumReady(), start1, size1, start2, size2);
@@ -79,7 +80,14 @@ bool LifeShapes::serve()
                 const juce::ScopedLock sl (lock);
                 auto drop = [&s] (const Shape* gone)
                 {
-                    s.alive.erase (std::remove_if (s.alive.begin(), s.alive.end(), [gone] (const std::shared_ptr<Shape>& p) { return p.get() == gone; }), s.alive.end());
+                    for (size_t i = 0; i < s.alive.size(); ++i)
+                        if (s.alive[i].get() == gone)
+                        {
+                            if (s.alive[i].use_count() == 1 && s.spare.size() < 2)
+                                s.spare.push_back (std::move (s.alive[i]));
+                            s.alive.erase (s.alive.begin() + (std::ptrdiff_t) i);
+                            break;
+                        }
                 };
                 for (int i = 0; i < size1; ++i) drop (s.returned[start1 + i]);
                 for (int i = 0; i < size2; ++i) drop (s.returned[start2 + i]);
@@ -87,29 +95,38 @@ bool LifeShapes::serve()
             s.returns.finishedRead (size1 + size2);
         }
 
-        if (! live || s.ready.load (std::memory_order_acquire) != nullptr)
-            continue;   // nobody is playing, or the last one has not been taken yet
         const TableRef* table = s.wanted.load (std::memory_order_acquire);
-        if (table == nullptr)
+        if (table == nullptr && ! s.spare.empty())
+        {
+            const juce::ScopedLock sl (lock);
+            s.spare.clear();   // nothing to drift: the memory goes back
+            s.source = {};
+        }
+        if (! live || table == nullptr || s.ready.load (std::memory_order_acquire) != nullptr)
+            continue;   // nobody is playing, or the last one has not been taken yet
+        const uint32_t key = s.need.load (std::memory_order_acquire);
+        if (key == kNone)
             continue;
 
-        uint32_t idea = kNone;
-        for (int k = 0; k < 2 && idea == kNone; ++k)
-            idea = s.pin[k].load (std::memory_order_acquire);    // what a hold is waiting for comes first
-        if (idea == kNone)
+        std::shared_ptr<Shape> shape;
+        if (! s.spare.empty())
         {
-            if (! s.fresh.load (std::memory_order_relaxed))
-                continue;
-            do idea = (uint32_t) rng.nextInt(); while (idea < kFixed || idea == kNone);   // a number nobody has used: a new shape
+            shape = std::move (s.spare.back());
+            s.spare.pop_back();
         }
-
-        auto shape = std::make_shared<Shape>();
-        shape->idea = idea;
+        else
+            shape = std::make_shared<Shape>();
+        shape->idea = key;
         shape->table = table;
         shape->serial = table->serial;
         shape->frames = table->frames;
         shape->data.resize ((size_t) table->frames * Tables::kLevels * Tables::kStride);
-        Tables::buildVariant (table->data, table->frames, idea, shape->data.data());
+        if (s.sourceSerial != table->serial)
+        {
+            s.source = {};
+            s.sourceSerial = table->serial;
+        }
+        Tables::buildVariant (table->data, table->frames, key, shape->data.data(), &s.source);
         {
             const juce::ScopedLock sl (lock);
             s.alive.push_back (shape);
@@ -137,137 +154,124 @@ void LifeShapes::empty (Osc& s, int slot) noexcept
 {
     giveBack (s, s.held[slot]);
     s.held[slot] = nullptr;
-    s.heard[slot] = false;
 }
 
-void LifeShapes::install (Osc& s, int slot, const Shape* shape) noexcept
+bool LifeShapes::covered (const Osc& s, double at) const noexcept
 {
-    empty (s, slot);
-    s.held[slot] = shape;
-    s.idea[slot] = shape->idea;
+    const auto first = (uint32_t) std::floor (at), last = (uint32_t) std::floor (at + (double) kSpread) + 1u;
+    for (uint32_t k = first; k <= last; ++k)
+        if (! has (s, k)) return false;
+    return true;
 }
 
-// A slot no voice is reading (with room either side) whose shape has been
-// heard, or is still one of the table's own three: the next one ahead first.
-int LifeShapes::slotToRenew (const Osc& s, float pos) noexcept
-{
-    const int first = (int) std::floor (pos - kMargin), last = (int) std::floor (pos + kSpread + kMargin) + 1;
-    bool used[kRing] {};
-    for (int i = first; i <= last; ++i) used[((i % kRing) + kRing) % kRing] = true;
-    for (int step = 1; step <= kRing; ++step)
-    {
-        const int i = (((last + step) % kRing) + kRing) % kRing;
-        if (! used[i] && (s.heard[i] || s.held[i] == nullptr))
-            return i;
-    }
-    return -1;
-}
-
-float LifeShapes::tick (int osc, const TableRef* table, float pos, const uint32_t* hold, float holdT, LifeRing& out) noexcept
+float LifeShapes::tick (int osc, const TableRef* table, float advance, float seconds, const Hold* hold, LifeRing& out, bool sounding) noexcept
 {
     auto& s = oscs[juce::jlimit (0, kNumOscs - 1, osc)];
-    if (table != nullptr && (table->data == nullptr || table->fixed == nullptr || table->frames <= 0))
+    if (table != nullptr && (table->data == nullptr || table->frames <= 0))
         table = nullptr;
 
-    // Another table (or none): its ring starts from the three it was built with.
+    // Another table (or none): its drift starts again, from the table itself.
     if (table != s.table || (table != nullptr && table->serial != s.serial))
     {
-        for (int i = 0; i < kRing; ++i) { empty (s, i); s.idea[i] = standIn (i); }
-        s.pin[0].store (kNone, std::memory_order_release);
-        s.pin[1].store (kNone, std::memory_order_release);
+        for (int i = 0; i < kRing; ++i) empty (s, i);
         s.table = table;
         s.serial = table != nullptr ? table->serial : 0;
+        s.placed = false;
+        s.gain = 0.0f;
+        s.quiet = 1.0f;
+        s.need.store (kNone, std::memory_order_release);
         s.wanted.store (table, std::memory_order_release);
     }
+
+    // Where the ring should be: where a hold says, or (new to this table) where this oscillator's drift starts.
+    bool moving = false;
+    if (table != nullptr)
+    {
+        const double target = hold != nullptr ? (double) juce::jmax (kFirstKey, hold->key) + (double) juce::jlimit (0.0f, 1.0f, hold->t)
+                                              : (double) s.home.load (std::memory_order_relaxed);
+        if (! s.placed || (hold != nullptr && std::abs (s.pos - target) > 1.0e-4))
+        {
+            if (s.placed && covered (s, target))
+                s.pos = target;                        // its keyframes are on the ring already (the button, pressed while it plays): just be there
+            else if (s.gain <= 0.0f && s.quiet >= kQuiet)
+            {
+                for (int i = 0; i < kRing; ++i)        // nobody is reading the ring: it starts again there
+                    if (s.held[i] != nullptr && (s.key[i] - (uint32_t) std::floor (target)) >= (uint32_t) kRing) empty (s, i);
+                s.pos = target;
+                s.placed = true;
+            }
+            else
+                moving = true;                         // the ring eases out first, and moves when no voice hears it
+        }
+    }
+
+    // The maker's latest goes into its slot: the one four behind it, which nothing reads any more.
+    const Shape* arrived = s.ready.load (std::memory_order_acquire);
+    if (arrived != nullptr)
+    {
+        bool kept = false;
+        if (table != nullptr && s.placed && ! moving && arrived->table == s.table && arrived->serial == s.serial)
+        {
+            const uint32_t k = arrived->idea;
+            if (k - (uint32_t) std::floor (s.pos) < (uint32_t) kRing && ! has (s, k))
+            {
+                const int slot = (int) (k % (uint32_t) kRing);
+                empty (s, slot);
+                s.held[slot] = arrived;
+                s.key[slot] = k;
+                kept = true;
+            }
+        }
+        if (! kept)
+            giveBack (s, arrived);
+    }
+
     if (table == nullptr)
     {
-        if (auto* waiting = s.ready.load (std::memory_order_acquire))   // made for a table that is no longer played
-        {
-            giveBack (s, waiting);
-            s.ready.store (nullptr, std::memory_order_release);
-        }
-        s.fresh.store (false, std::memory_order_relaxed);
-        s.holding = false;
+        if (arrived != nullptr) s.ready.store (nullptr, std::memory_order_release);
+        for (auto& k : s.shownIdea) k.store (kNone, std::memory_order_relaxed);
+        s.shownGain.store (0.0f, std::memory_order_relaxed);
         out = {};
-        return pos;
+        return 0.0f;
     }
 
-    // A hold: the ring carries its two ideas side by side, and sits between them.
-    if (hold != nullptr)
+    // Life moves on, as far as the keyframes that have arrived allow.
+    const bool ready = s.placed && ! moving && covered (s, s.pos);
+    if (ready && hold == nullptr && advance > 0.0f)
     {
-        int at = -1;
-        for (int i = 0; i < kRing && at < 0; ++i)
-            if (s.idea[i] == hold[0] && s.idea[(i + 1) % kRing] == hold[1]) at = i;
-        if (at < 0)
-        {
-            at = 0;
-            for (int k = 0; k < 2; ++k)
-            {
-                empty (s, k);
-                s.idea[k] = hold[k];
-                s.pin[k].store (hold[k] < kFixed ? kNone : hold[k], std::memory_order_release);   // the table's own three are already here
-            }
-        }
-        pos = (float) at + juce::jlimit (0.0f, 1.0f, holdT);
+        const auto first = (uint32_t) std::floor (s.pos);
+        uint32_t have = 0;
+        while (have < (uint32_t) kRing && has (s, first + have)) ++have;
+        const double limit = (double) (first + have - 1u) - (double) kSpread - 1.0e-3;   // a voice half a step ahead still reads keyframes that are here
+        s.pos = juce::jmax (s.pos, juce::jmin (s.pos + (double) advance, limit));
     }
-    else if (s.holding)   // let go: whatever it was still waiting for is no longer needed
+
+    // In while its keyframes are here; out (quickly) before it is moved somewhere else.
+    if (ready)  s.gain = sounding ? juce::jmin (1.0f, s.gain + seconds / kRise) : 1.0f;
+    else        s.gain = juce::jmax (0.0f, s.gain - seconds / kFall);
+    s.quiet = s.gain > 0.0f ? 0.0f : s.quiet + seconds;
+
+    // What the maker should make next: the first keyframe from here on that the ring is missing.
+    uint32_t need = kNone;
+    if (s.placed && ! moving)
     {
-        for (int k = 0; k < 2; ++k)
-            if (s.pin[k].exchange (kNone, std::memory_order_acq_rel) != kNone)
-                s.idea[k] = standIn (k);
+        const auto first = (uint32_t) std::floor (s.pos);
+        for (uint32_t i = 0; i < (uint32_t) kRing && need == kNone; ++i)
+            if (! has (s, first + i)) need = first + i;
     }
-    s.holding = hold != nullptr;
+    s.need.store (need, std::memory_order_release);
+    if (arrived != nullptr)
+        s.ready.store (nullptr, std::memory_order_release);   // after `need`, so the maker never makes the one that just arrived again
 
-    // The maker's latest.
-    if (auto* shape = s.ready.load (std::memory_order_acquire))
-    {
-        bool done = false;
-        if (shape->table != s.table || shape->serial != s.serial)
-        {
-            giveBack (s, shape);
-            done = true;
-        }
-        else
-        {
-            for (int k = 0; k < 2 && ! done; ++k)
-                if (s.pin[k].load (std::memory_order_relaxed) == shape->idea)
-                {
-                    install (s, k, shape);   // what a hold asked for goes in at once: it is the shape that should be sounding
-                    s.pin[k].store (kNone, std::memory_order_release);
-                    done = true;
-                }
-            if (! done)
-            {
-                if (s.pin[0].load (std::memory_order_relaxed) != kNone || s.pin[1].load (std::memory_order_relaxed) != kNone)
-                {
-                    giveBack (s, shape);     // make room for the shapes the hold asked for
-                    done = true;
-                }
-                else if (hold == nullptr)
-                {
-                    const int slot = slotToRenew (s, pos);
-                    if (slot >= 0) { install (s, slot, shape); done = true; }
-                }
-            }
-        }
-        if (done)
-            s.ready.store (nullptr, std::memory_order_release);
-    }
-
-    // What is read this block has been heard; hand the ring to the voices.
-    const int first = (int) std::floor (pos), last = (int) std::floor (pos + (hold != nullptr ? 0.0f : kSpread)) + 1;
-    for (int i = first; i <= last; ++i) s.heard[((i % kRing) + kRing) % kRing] = true;
-
-    const size_t span = (size_t) table->frames * Tables::kLevels * Tables::kStride;
     out.table = table;
+    out.gain = s.gain;
     for (int i = 0; i < kRing; ++i)
     {
-        const uint32_t own = s.idea[i] < kFixed ? s.idea[i] : standIn (i);   // a shape still being made: one of the table's own stands in
-        out.slot[i] = s.held[i] != nullptr ? s.held[i]->data.data() : table->fixed + (size_t) own * span;
-        s.shownIdea[i].store (s.held[i] != nullptr ? s.idea[i] : own, std::memory_order_relaxed);
+        out.slot[i] = s.held[i] != nullptr ? s.held[i]->data.data() : table->data;
+        s.shownIdea[i].store (s.held[i] != nullptr ? s.key[i] : kNone, std::memory_order_relaxed);
     }
-    s.fresh.store (hold == nullptr, std::memory_order_relaxed);
-    return pos;
+    s.shownGain.store (s.gain, std::memory_order_relaxed);
+    return (float) (s.pos - (double) kRing * std::floor (s.pos / (double) kRing));
 }
 
 //==============================================================================
@@ -276,20 +280,30 @@ uint32_t LifeShapes::ideaShown (int osc, int slot) const noexcept
     return oscs[juce::jlimit (0, kNumOscs - 1, osc)].shownIdea[((slot % kRing) + kRing) % kRing].load (std::memory_order_relaxed);
 }
 
+uint32_t LifeShapes::homeKey (int osc) const noexcept
+{
+    return oscs[juce::jlimit (0, kNumOscs - 1, osc)].home.load (std::memory_order_relaxed);
+}
+
+float LifeShapes::gainShown (int osc) const noexcept
+{
+    return oscs[juce::jlimit (0, kNumOscs - 1, osc)].shownGain.load (std::memory_order_relaxed);
+}
+
 LifeShapes::Shown LifeShapes::shown (int osc, float pos, float amt) const
 {
     Shown v;
-    v.amt = amt;
+    const auto& s = oscs[juce::jlimit (0, kNumOscs - 1, osc)];
+    v.amt = amt * s.shownGain.load (std::memory_order_relaxed);
     pos -= (float) kRing * std::floor (pos / (float) kRing);
     int i0 = (int) pos;
     if (i0 >= kRing) i0 = kRing - 1;
     v.t = pos - (float) i0;
-    const auto& s = oscs[juce::jlimit (0, kNumOscs - 1, osc)];
     const juce::ScopedLock sl (lock);
     for (int k = 0; k < 2; ++k)
     {
         v.idea[k] = s.shownIdea[(i0 + k) % kRing].load (std::memory_order_relaxed);
-        if (v.idea[k] >= kFixed)
+        if (v.idea[k] != kNone)
             for (const auto& shape : s.alive)
                 if (shape->idea == v.idea[k]) { v.made[k] = shape; break; }
     }
@@ -301,17 +315,10 @@ float LifeShapes::Shown::read (const TableRef& table, float level, float morph, 
     const float a = Tables::read (table.data, table.frames, level, morph, phase);
     if (amt <= 0.001f)
         return a;
-    const size_t span = (size_t) table.frames * Tables::kLevels * Tables::kStride;
     float v[2];
     for (int k = 0; k < 2; ++k)
-    {
-        if (made[k] != nullptr && made[k]->table == &table && made[k]->serial == table.serial)
-            v[k] = Tables::read (made[k]->data.data(), table.frames, level, morph, phase);
-        else if (idea[k] < kFixed && table.fixed != nullptr)
-            v[k] = Tables::read (table.fixed + (size_t) idea[k] * span, table.frames, level, morph, phase);
-        else
-            v[k] = a;
-    }
+        v[k] = made[k] != nullptr && made[k]->table == &table && made[k]->serial == table.serial
+                 ? Tables::read (made[k]->data.data(), table.frames, level, morph, phase) : a;
     return a + amt * (v[0] + t * (v[1] - v[0]) - a);
 }
 
@@ -319,7 +326,7 @@ int LifeShapes::shapesAlive() const
 {
     const juce::ScopedLock sl (lock);
     int n = 0;
-    for (const auto& s : oscs) n += (int) s.alive.size();
+    for (const auto& s : oscs) n += (int) (s.alive.size() + s.spare.size());
     return n;
 }
 

@@ -225,17 +225,23 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
         {
             lifeHold = lifeHoldPending;
             lifeHoldSeen = lifeHoldSerial.load (std::memory_order_relaxed);
-            if (lifeHold.on) life.holdTableOffsets (lifeHold.offset);
+            if (lifeHold.on) life.holdOffsets (lifeHold.offset);
         }
     }
     const int lifeLevel = params.geti (P::life);
-    const bool tablesHeld = lifeHold.on && lifeLevel > 0;
-    life.apply (params, lifeLevel, numSamples, tablesHeld);
-    // The tables' own shapes: how far toward the shapes on each oscillator's ring, and where on it
-    // (also shown by the wave displays). New shapes arrive on the ring while it plays.
+    const bool lifeHeld = lifeHold.on && lifeLevel > 0;
+    life.apply (params, lifeLevel, numSamples, lifeHeld);
+    // The tables' own shapes: how far toward where each oscillator's drift has taken its table, and
+    // where on its ring of keyframes it is (also shown by the wave displays). The drift only runs
+    // while something sounds, and its next keyframes arrive on the ring as it goes.
     voiceContext.lifeShapeAmt = Life::shapeAmount (lifeLevel);
-    voiceContext.lifeHeld = tablesHeld;
+    voiceContext.lifeHeld = lifeHeld;
     lifeShapeAmtShown.store (voiceContext.lifeShapeAmt, std::memory_order_relaxed);
+    bool sounding = previewRemaining > 0;
+    for (const auto meta : midi) sounding = sounding || meta.getMessage().isNoteOn();
+    for (int v = 0; v < synth.getNumVoices() && ! sounding; ++v)
+        sounding = synth.getVoice (v)->isVoiceActive();
+    const float blockSeconds = (float) numSamples / (float) currentSampleRate;
     for (int o = 0; o < kNumOscs; ++o)
     {
         const TableRef* table = nullptr;
@@ -251,16 +257,19 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
             else if (auto* user = userWaves.active (wave >= kCustomWave ? UserWavetables::customSlot (o) : wave - WavetableBank::kNumBuiltIn))
                 table = &user->ref;
         }
-        const uint32_t held[2] = { lifeHold.lo[o], lifeHold.hi[o] };
-        const float pos = lifeShapes.tick (o, table, life.shapePosition (o), tablesHeld ? held : nullptr, lifeHold.t[o], voiceContext.lifeRing[o]);
-        if (tablesHeld) life.setShapePosition (o, pos);   // let go, the drift carries on from here
+        // at most twenty keyframes a second, however hard it is played
+        const float keys = table != nullptr && sounding ? juce::jmin (20.0f * blockSeconds, life.walkSeconds (o) / (float) Tables::walkStep (table->frames)) : 0.0f;
+        const LifeShapes::Hold hold { lifeHold.key[o], lifeHold.t[o] };
+        const float pos = lifeShapes.tick (o, table, keys, blockSeconds, lifeHeld ? &hold : nullptr, voiceContext.lifeRing[o], sounding);
         voiceContext.lifeShapePos[o] = pos;
         lifeShapePosShown[(size_t) o].store (pos, std::memory_order_relaxed);
     }
-    for (int k = 0; k < Life::kTableTargets; ++k)
-        lifeTableOffsetShown[(size_t) k].store (life.tableOffset (k), std::memory_order_relaxed);
+    for (int k = 0; k < Life::kTargets; ++k)
+        lifeOffsetShown[(size_t) k].store (life.offset (k), std::memory_order_relaxed);
     const auto nowMs = juce::Time::getMillisecondCounter();
     lifeShapes.heartbeat (nowMs);
+    if (isNonRealtime() && lifeLevel > 0)
+        lifeShapes.serve();   // an offline bounce runs ahead of the clock: the next keyframe is made here, in step with it
     lastBlockMs.store (nowMs, std::memory_order_relaxed);
 
     std::optional<double> ppq;
@@ -1189,10 +1198,10 @@ void StacksAudioProcessor::reloadSequence()
 }
 
 // Freeze. The hold is written on the message thread from what the audio thread
-// last showed (the two ideas each oscillator sits between, how far between,
-// where Life has the tables' own knobs), kept in the state tree like the
-// sequence, and handed to the audio thread from there: so the button, a loaded
-// project and a loaded patch all arrive the same way.
+// last showed (the keyframe of its drift each oscillator's table is at and how
+// far past it, where Life has every knob it moves), kept in the state tree like
+// the sequence, and handed to the audio thread from there: so the button, a
+// loaded project and a loaded patch all arrive the same way.
 bool StacksAudioProcessor::lifeFrozen() const
 {
     return apvts.state.getChildWithName (Patch::lifeHoldTreeType()).getProperty (Patch::lifeHoldProperty()).toString().isNotEmpty();
@@ -1211,14 +1220,17 @@ void StacksAudioProcessor::setLifeFrozen (bool frozen)
             float pos = lifeShapePosShown[(size_t) o].load (std::memory_order_relaxed);
             pos -= (float) LifeShapes::kRing * std::floor (pos / (float) LifeShapes::kRing);
             const int slot = juce::jmin (LifeShapes::kRing - 1, (int) pos);
+            uint32_t key = lifeShapes.ideaShown (o, slot);
+            float t = pos - (float) slot;
+            if (key == LifeShapes::kNone) { key = lifeShapes.homeKey (o); t = 0.0f; }   // an oscillator with nothing drifting yet: where its drift would start
             juce::Array<juce::var> one;
-            one.add ((juce::int64) lifeShapes.ideaShown (o, slot));
-            one.add ((juce::int64) lifeShapes.ideaShown (o, slot + 1));
-            one.add ((double) (pos - (float) slot));
+            one.add ((juce::int64) key);
+            one.add ((juce::int64) key + 1);
+            one.add ((double) t);
             shapes.add (juce::var (one));
         }
-        for (int k = 0; k < Life::kTableTargets; ++k)
-            knobs.add ((double) lifeTableOffsetShown[(size_t) k].load (std::memory_order_relaxed));
+        for (int k = 0; k < Life::kTargets; ++k)
+            knobs.add ((double) lifeOffsetShown[(size_t) k].load (std::memory_order_relaxed));
         auto* obj = new juce::DynamicObject();
         obj->setProperty ("shapes", juce::var (shapes));
         obj->setProperty ("knobs", juce::var (knobs));
@@ -1237,18 +1249,16 @@ StacksAudioProcessor::LifeHold StacksAudioProcessor::parseLifeHold (const juce::
     h.on = true;
     for (int o = 0; o < kNumOscs; ++o)
     {
-        h.lo[o] = 0; h.hi[o] = 1; h.t[o] = 0.0f;
+        h.key[o] = LifeShapes::kFirstKey; h.t[o] = 0.0f;
         if (o < shapes.size() && shapes[o].isArray() && shapes[o].size() >= 3)
         {
-            h.lo[o] = (uint32_t) (juce::int64) shapes[o][0];
-            h.hi[o] = (uint32_t) (juce::int64) shapes[o][1];
+            h.key[o] = (uint32_t) (juce::int64) shapes[o][0];
             h.t[o] = juce::jlimit (0.0f, 1.0f, (float) (double) shapes[o][2]);
         }
-        if (h.lo[o] == LifeShapes::kNone) h.lo[o] = 0;
-        if (h.hi[o] == LifeShapes::kNone) h.hi[o] = 1;
+        h.key[o] = juce::jlimit (LifeShapes::kFirstKey, 0xfff00000u, h.key[o]);   // room for the keyframes after it
     }
     const auto knobs = parsed["knobs"];
-    for (int k = 0; k < Life::kTableTargets; ++k)
+    for (int k = 0; k < Life::kTargets; ++k)
         if (knobs.isArray() && k < knobs.size())
             h.offset[k] = juce::jlimit (-1.0f, 1.0f, (float) (double) knobs[k]);
     return h;
