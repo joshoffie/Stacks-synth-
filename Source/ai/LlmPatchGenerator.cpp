@@ -959,6 +959,8 @@ std::vector<Patch> LlmPatchGenerator::generate (const GenerationRequest& request
         // Ignore stray objects (a model quoting the format in prose, for instance).
         if (auto* obj = v.getDynamicObject(); obj == nullptr || ! (obj->hasProperty ("params") || obj->hasProperty ("name")))
             return;
+        if ((int) out.size() >= req.count)
+            return;   // a model writing without the grammar can keep going: the batch is as many as were asked for
 
         // Pick the base this patch builds on: the named parent, else parent 1, else
         // defaults. Far mode always builds on the defaults: nothing is inherited.
@@ -1094,6 +1096,10 @@ std::vector<Patch> LlmPatchGenerator::generate (const GenerationRequest& request
         }
         if (mode == GrowMode::Far && ! req.parents.empty())
             keepIdentity (*patch, *parentFor (req, *patch, base));
+        // Close and Medium children skip the finishing pass below, so the filter rules reach them here
+        // (a repair above can turn a bass's low-pass into a high-pass at 1.2 kHz and nothing else would look).
+        if (! req.parents.empty() && mode != GrowMode::Far)
+            guardGrownFilters (*patch, req.parents, (juce::int64) juce::Time::getHighResolutionTicks() + (juce::int64) out.size() * 389);
 
         // A fresh batch: siblings must be different engines, not one design with
         // other numbers. A too-close patch takes directed idea moves until it

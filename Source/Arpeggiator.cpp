@@ -29,8 +29,11 @@ void Arpeggiator::prepare (double sampleRate)
 void Arpeggiator::reset()
 {
     held.clear();
-    samplesIntoStep = 0.0;
+    untilStep = -1.0;   // not known until a block says how long a step is
     stepIndex = 0;
+    gridStep = 0;
+    locked = false;
+    expectedPos = 0.0;
     playingNote = -1;
     noteOffIn = -1.0;
 }
@@ -57,9 +60,10 @@ int Arpeggiator::nextNote (const Params& p, int& stepUsed)
     else
         std::sort (order.begin(), order.end(), [] (const Held& a, const Held& b) { return a.order < b.order; });
 
-    // Chord mode: every held key becomes a chord.
-    static const std::vector<int> chords[] = { { 0 }, { 0, 3, 7 }, { 0, 4, 7 }, { 0, 3, 7, 10 }, { 0, 4, 7, 11 }, { 0, 5, 7 }, { 0, 7 }, { 0, 12 } };
-    const auto& intervals = chords[juce::jlimit (0, 7, p.chord)];
+    // Chord mode: every held key becomes a chord. (Plain arrays: nothing here may allocate, this runs on the audio thread.)
+    static constexpr int chordNotes[8][4] = { { 0, 0, 0, 0 }, { 0, 3, 7, 0 }, { 0, 4, 7, 0 }, { 0, 3, 7, 10 }, { 0, 4, 7, 11 }, { 0, 5, 7, 0 }, { 0, 7, 0, 0 }, { 0, 12, 0, 0 } };
+    static constexpr int chordSizes[8] = { 1, 3, 3, 4, 4, 3, 2, 2 };
+    const int chord = juce::jlimit (0, 7, p.chord);
 
     // The pattern over all octaves
     auto& pattern = patternScratch;
@@ -67,8 +71,8 @@ int Arpeggiator::nextNote (const Params& p, int& stepUsed)
     const int octaves = juce::jlimit (1, 4, p.octaves);
     for (int o = 0; o < octaves; ++o)
         for (const auto& h : order)
-            for (int iv : intervals)
-                pattern.push_back (h.note + 12 * o + iv);
+            for (int c = 0; c < chordSizes[chord]; ++c)
+                pattern.push_back (h.note + 12 * o + chordNotes[chord][c]);
     if (p.mode != 5 && p.chord > 0)
         std::sort (pattern.begin(), pattern.end());
     const int n = (int) pattern.size();
@@ -92,6 +96,11 @@ int Arpeggiator::nextNote (const Params& p, int& stepUsed)
     return juce::jlimit (0, 127, pattern[(size_t) pick]);
 }
 
+void Arpeggiator::forget (int note) noexcept
+{
+    held.erase (std::remove_if (held.begin(), held.end(), [note] (const Held& h) { return h.note == note; }), held.end());
+}
+
 void Arpeggiator::process (juce::MidiBuffer& midi, int numSamples, const Params& p, double bpm, std::optional<double> ppq, bool hostPlaying)
 {
     const bool off = p.mode == 0;
@@ -109,6 +118,8 @@ void Arpeggiator::process (juce::MidiBuffer& midi, int numSamples, const Params&
         return;
     }
     wasOff = false;
+    if (! p.hold)   // Hold was switched off: the keys it was keeping for the player are let go with it
+        held.erase (std::remove_if (held.begin(), held.end(), [] (const Held& h) { return h.released; }), held.end());
 
     // Take the note messages, keep the rest.
     auto& out = scratch;
@@ -157,24 +168,41 @@ void Arpeggiator::process (juce::MidiBuffer& midi, int numSamples, const Params&
 
     const double beats = beatsPerStep (p.rate);
     const double stepSamples = juce::jmax (1.0, beats * 60.0 / juce::jmax (20.0, bpm) * sr);
+    const double late = p.swing > 0.001f ? 0.5 * (double) p.swing * stepSamples : 0.0;   // swing: every other step starts this much late
+    auto lateFor = [late] (juce::int64 step) { return (step & 1) != 0 ? late : 0.0; };
 
-    // Lock the step clock to the host's grid when it runs; free-run otherwise.
-    if (hostPlaying && ppq)
+    // Lock the step clock to the host's grid when it runs; free-run otherwise. The grid is followed by
+    // step NUMBER, not by re-reading where the block starts inside a step: so a step that falls exactly on
+    // the first sample of a block is played like any other (the first one when playback starts, and every
+    // one after a loop), and a step that swing holds back is still owed in the next block.
+    const bool lock = hostPlaying && ppq.has_value();
+    if (lock)
     {
-        const double stepsIn = *ppq / beats;
-        samplesIntoStep = (stepsIn - std::floor (stepsIn)) * stepSamples;
+        const double pos = *ppq / beats;   // steps from the song's start, at this block's first sample
+        if (! locked || std::abs (pos - expectedPos) * stepSamples > 4.0)   // just started, looped or moved
+            gridStep = (juce::int64) std::ceil (pos - 0.5 / stepSamples);   // the first step at or after here
+        untilStep = ((double) gridStep - pos) * stepSamples + lateFor (gridStep);
+        expectedPos = pos + (double) numSamples / stepSamples;
     }
+    else if (untilStep < 0.0)
+        untilStep = stepSamples;   // free-running from now: the first step is one step away
+    locked = lock;
 
     if (held.empty())
     {
         if (playingNote >= 0 && noteOffIn >= 0.0 && noteOffIn <= (double) numSamples)
-            allNotesOff (out, (int) noteOffIn);
+            allNotesOff (out, juce::jlimit (0, juce::jmax (0, numSamples - 1), (int) noteOffIn));
         else if (playingNote >= 0 && noteOffIn >= 0.0)
             noteOffIn -= numSamples;
         else
             allNotesOff (out, 0);
-        samplesIntoStep += numSamples;
-        while (samplesIntoStep >= stepSamples) samplesIntoStep -= stepSamples;
+        // the clock runs on with nothing to play
+        untilStep -= numSamples;
+        while (untilStep < 0.5)
+        {
+            if (lock) { const double was = lateFor (gridStep); ++gridStep; untilStep += stepSamples + lateFor (gridStep) - was; }
+            else      untilStep += stepSamples;
+        }
         stepIndex = 0;
         midi.swapWith (out);
         return;
@@ -182,46 +210,44 @@ void Arpeggiator::process (juce::MidiBuffer& midi, int numSamples, const Params&
 
     for (int i = 0; i < numSamples; ++i)
     {
-        if (noteOffIn >= 0.0 && noteOffIn <= 0.0)
-            allNotesOff (out, i);
-        if (noteOffIn > 0.0) noteOffIn -= 1.0;
-
-        if (samplesIntoStep >= stepSamples)
+        // The sounding note ends when its gate is up, on the nearest sample. (It used to wait for the count
+        // to be exactly zero: 7200.0003 samples never passes through zero, and Gate did nothing.)
+        if (playingNote >= 0 && noteOffIn >= 0.0)
         {
-            samplesIntoStep -= stepSamples;
-            // Swing: every other step starts late.
-            const bool odd = (stepIndex % 2) == 1;
-            if (odd && p.swing > 0.001f && samplesIntoStep < 0.5 * p.swing * stepSamples)
+            if (noteOffIn < 1.5) allNotesOff (out, i);
+            else                 noteOffIn -= 1.0;
+        }
+
+        if (untilStep < 0.5)   // this is the sample nearest to where the next step starts
+        {
+            const double was = lock ? lateFor (gridStep) : lateFor ((juce::int64) stepIndex);
+            allNotesOff (out, i);
+            int stepUsed = 0;
+            const int note = nextNote (p, stepUsed);
+            if (note >= 0)
             {
-                samplesIntoStep += stepSamples;   // not yet: push this step's boundary later
-            }
-            else
-            {
-                allNotesOff (out, i);
-                int stepUsed = 0;
-                const int note = nextNote (p, stepUsed);
-                if (note >= 0)
+                int velocity = 100;
+                for (const auto& h : held) if (h.note == note % 128 || (note - h.note) % 12 == 0) velocity = h.velocity;
+                // The SEQ lane as a pattern: height is the accent, the floor is a rest.
+                bool rest = false;
+                if (p.pattern != nullptr && p.patternSteps > 0)
                 {
-                    int velocity = 100;
-                    for (const auto& h : held) if (h.note == note % 128 || (note - h.note) % 12 == 0) velocity = h.velocity;
-                    // The SEQ lane as a pattern: height is the accent, the floor is a rest.
-                    bool rest = false;
-                    if (p.pattern != nullptr && p.patternSteps > 0)
-                    {
-                        const float v = p.pattern[stepUsed % p.patternSteps];
-                        if (v <= -0.95f) rest = true;
-                        else velocity = juce::jlimit (1, 127, (int) std::lround ((float) velocity * (0.35f + 0.65f * (v + 1.0f) * 0.5f)));
-                    }
-                    if (! rest)
-                    {
-                        out.addEvent (juce::MidiMessage::noteOn (playingChannel, note, (juce::uint8) juce::jlimit (1, 127, velocity)), i);
-                        playingNote = note;
-                        noteOffIn = juce::jmax (1.0, stepSamples * juce::jlimit (0.1f, 1.0f, p.gate));
-                    }
+                    const float v = p.pattern[stepUsed % p.patternSteps];
+                    if (v <= -0.95f) rest = true;
+                    else velocity = juce::jlimit (1, 127, (int) std::lround ((float) velocity * (0.35f + 0.65f * (v + 1.0f) * 0.5f)));
+                }
+                if (! rest)
+                {
+                    out.addEvent (juce::MidiMessage::noteOn (playingChannel, note, (juce::uint8) juce::jlimit (1, 127, velocity)), i);
+                    playingNote = note;
+                    noteOffIn = juce::jmax (1.0, stepSamples * juce::jlimit (0.1f, 1.0f, p.gate));
                 }
             }
+            // on to the step after: a step apart, later or earlier by the swing of the two
+            if (lock) { ++gridStep; untilStep += stepSamples + lateFor (gridStep) - was; }
+            else      untilStep += stepSamples + lateFor ((juce::int64) stepIndex) - was;
         }
-        samplesIntoStep += 1.0;
+        untilStep -= 1.0;
     }
     midi.swapWith (out);
 }

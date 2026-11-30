@@ -24,6 +24,7 @@ struct GenerationRequest
     TasteProfile taste;           // what this player's ratings say: traits to steer away from, recipe weights (empty = the factory build's behaviour)
     std::vector<juce::String> slotKinds;   // fresh batches: the kind each slot is asked for, as tasteKind names them ("pad", ...); the generator fills it
     int generation = 1;
+    bool freshTree = false;       // the batch starts a new family tree (a kind of sound, fresh ideas): the old one is cleared when the batch starts
 };
 
 // Callbacks a generator uses to report progress while it works. All may be
@@ -110,11 +111,19 @@ void enrichPatch (Patch&, juce::int64 seed);
 // through. What the tuning sessions and the audio audit found broken, as code.
 void guardFilters (Patch&, juce::int64 seed);
 
+// The same rules for a sound grown from others: applied only when none of its parents is itself
+// built in a way the rules would change (a child may keep what its parent has, not arrive there by accident).
+void guardGrownFilters (Patch& child, const std::vector<Patch>& parents, juce::int64 seed);
+
 // Honours what a prompt asks for by name: "lush chorus", "with delay", "tape",
 // "shimmer", "distorted", "wide", "sub bass", "portamento", "punchy", "riser",
 // "arp". Raises the settings those words call for and never lowers what the
 // model chose (except the release for "punchy"/"stab"/"short").
 void applyPromptCues (const juce::String& hint, Patch&);
+
+// How the sketch engine reads a word of the hint: the keyword must start a word of it, and the rest
+// of that word be a plain ending ("strings", "darker", "metallic"). "slower" is not "lower".
+bool hintHasKeyword (const juce::String& hintLowerCase, const char* keyword);
 WaveSpec mutateWave (const WaveSpec&, float amount, juce::int64 seed);
 
 // No AI: archetype-based random patches, plus crossover + mutation of the

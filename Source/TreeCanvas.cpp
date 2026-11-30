@@ -203,6 +203,7 @@ void TreeCanvas::layout()
 
 void TreeCanvas::refresh()
 {
+    dropStaleSelection();
     const auto& lab = processor.lab();
     const int gens = (int) lab.history.size(), cands = (int) lab.candidates.size();
     const bool structural = gens != knownGenerations;
@@ -242,8 +243,24 @@ void TreeCanvas::clearSelection()
     repaint();
 }
 
+// The mix names blocks by where they sit in the tree. When the tree itself is replaced (another kind
+// picked, a kept sound loaded, Start over) those places hold other sounds or none, and the mix used to
+// come up ticked on them: "Grow five from these 2" over sounds nobody chose.
+void TreeCanvas::dropStaleSelection() const
+{
+    const auto& lab = processor.lab();
+    if (lab.treeSerial != mixTreeSerial)
+    {
+        mixTreeSerial = lab.treeSerial;
+        mix.clear();
+    }
+    for (auto it = mix.begin(); it != mix.end();)
+        it = processor.patchAt (it->first, it->second) == nullptr ? mix.erase (it) : std::next (it);
+}
+
 void TreeCanvas::toggleSelected (const Node& n)
 {
+    dropStaleSelection();
     const std::pair<int, int> key { n.gen, n.cand };
     if (mix.count (key)) mix.erase (key); else mix.insert (key);
     if (onSelectionChanged) onSelectionChanged();

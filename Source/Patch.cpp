@@ -17,6 +17,8 @@ void Patch::set (int index, float v) noexcept
 
     const auto& s = paramSpecs()[(size_t) index];
     const float maxValue = s.kind == ParamKind::Choice ? (float) (s.choices().size() - 1) : s.max;
+    if (! std::isfinite (v))
+        v = s.def;   // a value that is not a number (a measurement gone wrong) would silence the whole engine
     v = juce::jlimit (s.min, maxValue, v);
     if (s.kind != ParamKind::Float)
         v = std::round (v);
@@ -172,7 +174,8 @@ std::optional<Patch> Patch::fromVar (const juce::var& v, const Patch* base)
     for (int osc = 0; osc < kNumOscs; ++osc)
         if (auto w = WaveSpec::fromVar (obj->getProperty (waveKey (osc))))
             p.waves[(size_t) osc] = *w;
-    p.sampleFile = obj->getProperty ("sample").toString();
+    if (base == nullptr || obj->hasProperty ("sample"))   // a sound grown from one with a sample keeps it, like every other thing it inherits
+        p.sampleFile = obj->getProperty ("sample").toString();
     if (obj->getProperty ("seq").isArray()) p.seqSteps = juce::JSON::toString (obj->getProperty ("seq"), true);
     if (obj->getProperty ("lifeHold").getDynamicObject() != nullptr) p.lifeHold = juce::JSON::toString (obj->getProperty ("lifeHold"), true);
 
@@ -199,8 +202,19 @@ std::optional<Patch> Patch::fromVar (const juce::var& v, const Patch* base)
             for (int i = 0; i < choices.size() && idx < 0; ++i)
                 if (choices[i].equalsIgnoreCase (text))
                     idx = i;
-            for (int i = 0; i < choices.size() && idx < 0; ++i)
-                if (choices[i].containsIgnoreCase (text) || text.containsIgnoreCase (choices[i]))
+            // Not an exact name: the longest choice that the text contains, or that contains it. Never a
+            // short one by accident ("Filter Cutoff" contains "off", and must mean Cutoff, not Off).
+            int bestLength = 0;
+            for (int i = 0; i < choices.size() && idx < 0 && text.length() >= 3; ++i)
+            {
+                const int length = choices[i].length();
+                if (length >= 3 && length > bestLength && ! choices[i].equalsIgnoreCase ("off")
+                    && (text.containsIgnoreCase (choices[i]) || choices[i].containsIgnoreCase (text)))
+                    bestLength = length;
+            }
+            for (int i = 0; i < choices.size() && idx < 0 && bestLength > 0; ++i)
+                if (choices[i].length() == bestLength && ! choices[i].equalsIgnoreCase ("off")
+                    && (text.containsIgnoreCase (choices[i]) || choices[i].containsIgnoreCase (text)))
                     idx = i;
             if (idx >= 0)
                 p.set (index, (float) idx);
@@ -213,14 +227,35 @@ std::optional<Patch> Patch::fromVar (const juce::var& v, const Patch* base)
         }
         else if (value.isString())
         {
-            // Be forgiving about things like "1200 Hz" or "0.5s".
-            const auto numeric = value.toString().retainCharacters ("0123456789.-+eE");
-            if (numeric.isNotEmpty())
-                p.set (index, numeric.getFloatValue());
+            // Be forgiving about things like "1200 Hz", "12 kHz" or "0.5s"; a word is not a number.
+            if (readsAsNumber (value.toString()))
+                p.set (index, parseParamText (s, value.toString()));
         }
     }
 
     return p;
+}
+
+bool Patch::looksLikePatch (const juce::var& v)
+{
+    auto* obj = v.getDynamicObject();
+    if (obj == nullptr)
+        return false;
+    if (obj->getProperty ("params").getDynamicObject() != nullptr)
+        return true;
+    for (const auto& prop : obj->getProperties())   // the flat form: ids at the top level, holding what a parameter can hold
+    {
+        const int index = paramIndexForId (prop.name.toString());
+        if (index < 0)
+            continue;
+        const auto& value = prop.value;
+        if (value.isInt() || value.isInt64() || value.isDouble() || value.isBool())
+            return true;
+        const auto& s = paramSpecs()[(size_t) index];
+        if (value.isString() && s.kind == ParamKind::Choice && s.choices().contains (value.toString().trim(), true))
+            return true;   // (the theme file has a "life" too, but it is a colour, not one of Life's settings)
+    }
+    return false;
 }
 
 std::optional<Patch> Patch::fromJson (const juce::String& text, const Patch* base)
@@ -409,6 +444,14 @@ void keepPatchInTune (Patch& p)
     {
         p.set (P::oscB_coarse, snapTo (p.get (P::oscB_coarse), { -24.0f, -12.0f, 0.0f, 7.0f, 12.0f, 19.0f, 24.0f }));
         p.set (P::oscB_fine, juce::jlimit (-8.0f, 8.0f, p.get (P::oscB_fine)));
+    }
+
+    // Oscillator C when it is heard: an octave or a fifth of the note, like B. (It was left out: the
+    // model may write any interval for it, and a mutation both moved it and switched it on.)
+    if (p.get (P::oscC_level) > 0.05f)
+    {
+        p.set (P::oscC_coarse, snapTo (p.get (P::oscC_coarse), { -24.0f, -12.0f, 0.0f, 7.0f, 12.0f, 19.0f, 24.0f }));
+        p.set (P::oscC_fine, juce::jlimit (-20.0f, 20.0f, p.get (P::oscC_fine)));
     }
 
     // Pitch modulation: a gentle vibrato, a short attack drop or a performance
@@ -685,9 +728,9 @@ juce::String describePatch (const Patch& p)
     // Warps
     for (int osc = 0; osc < kNumOscs; ++osc)
     {
-        const int w = juce::jlimit (0, warpNames().size() - 1, (int) p.get (osc == 0 ? P::oscA_warp : P::oscB_warp));
-        if (w > 0 && p.get (osc == 0 ? P::oscA_warp_amt : P::oscB_warp_amt) > 0.08f)
-            parts.add (warpNames()[w].toLowerCase() + " warp on " + (osc == 0 ? "A" : "B"));
+        const int w = juce::jlimit (0, warpNames().size() - 1, (int) p.get (oscWarpParam (osc)));
+        if (w > 0 && p.get (oscWarpAmtParam (osc)) > 0.08f)
+            parts.add (warpNames()[w].toLowerCase() + " warp on " + juce::String::charToString ((juce::juce_wchar) ("ABC"[osc])));
     }
 
     // Envelope character

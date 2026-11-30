@@ -143,8 +143,12 @@ namespace
                 const juce::String id (sp.id);
                 const bool modSlot = id.startsWith ("mod") && (id.endsWith ("_amount") || id.endsWith ("_source") || id.endsWith ("_dest"));
                 const juce::String group (sp.group);
-                if (sp.kind != ParamKind::Float || modSlot || id == "master_gain" || group == "MACROS" || group == "ARP" || group == "SEQ")
-                    continue;   // macros and the arp are sources and a player, not targets
+                // Macros and the arp are sources and a player, not targets. Life's speed is not one either, and must
+                // not become one: a project keeps each connection's target as its NUMBER in this list, so a
+                // target added anywhere but the end renumbers every target after it in every saved project.
+                // (Life Speed was one for a few builds; setStateInformation puts those projects right.)
+                if (sp.kind != ParamKind::Float || modSlot || id == "master_gain" || id == "life_speed" || group == "MACROS" || group == "ARP" || group == "SEQ")
+                    continue;
                 targetForParam[(size_t) i] = names.size();
                 names.add (sp.name);
                 paramForTarget.push_back (i);
@@ -273,14 +277,41 @@ namespace
         return juce::String (v, 2);
     }
 
-    float parseValue (const juce::String& text)
-    {
-        const auto t = text.trim().toLowerCase();
-        float scale = 1.0f;
-        if (t.endsWith ("khz") || t.endsWith ("k")) scale = 1000.0f;
-        else if (t.endsWith ("ms"))                  scale = 0.001f;
-        return t.retainCharacters ("0123456789.-+").getFloatValue() * scale;
-    }
+    // What someone types back, in any of the ways a value is shown: "1.2k" or "1.2 kHz" for 1200, "12ms"
+    // or "0.3s" for a time whichever unit the parameter keeps it in, "-6dB", a bare number. A bare number
+    // too large to be seconds for a parameter kept in seconds is taken as milliseconds ("250" for a decay).
+    float parseValue (const ParamSpec& s, const juce::String& text)   { return parseParamText (s, text); }
+}
+
+// What someone types back, or a model writes as text, in any of the ways a value is shown: "1.2k" or
+// "1.2 kHz" for 1200, "12ms" or "0.3s" for a time whichever unit the parameter keeps it in, "-6dB",
+// "50%" for half of a 0..1 knob, a decimal comma ("0,5"), a bare number. A bare number too large to be
+// seconds for a parameter kept in seconds is taken as milliseconds ("250" for a decay).
+float parseParamText (const ParamSpec& s, const juce::String& text)
+{
+    auto t = text.trim().toLowerCase();
+    if (t.containsChar (',') && ! t.containsChar ('.'))
+        t = t.replaceCharacter (',', '.');   // one comma and no dot: the decimal point of half the world
+    const juce::String unit (s.unit);
+    float v = t.retainCharacters ("0123456789.-+").getFloatValue();
+    const bool typedMs = t.endsWith ("ms");
+    const bool typedSeconds = ! typedMs && (t.endsWith ("s") || t.endsWith ("sec"));
+    if (t.endsWith ("khz") || (t.endsWith ("k") && unit == "Hz"))  v *= 1000.0f;
+    else if (typedMs && unit == "s")                                v *= 0.001f;
+    else if (typedSeconds && unit == "ms")                          v *= 1000.0f;
+    else if (t.endsWith ("%") && s.min >= 0.0f && s.max <= 1.0f)    v *= 0.01f;
+    else if (unit == "s" && ! typedSeconds && v > s.max)            v *= 0.001f;
+    return v;
+}
+
+// Whether a text starts as a number does ("1200 Hz", "-6", ".5"); a word ("open") does not.
+bool readsAsNumber (const juce::String& text)
+{
+    const auto t = text.trim();
+    if (t.isEmpty()) return false;
+    const auto first = t[0];
+    const bool sign = first == '-' || first == '+' || first == '.';
+    return juce::CharacterFunctions::isDigit (first) || (sign && t.length() > 1 && (juce::CharacterFunctions::isDigit (t[1]) || t[1] == '.'));
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
@@ -302,9 +333,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
                 layout.add (std::make_unique<juce::AudioParameterFloat> (
                     pid, s.name, range, s.def,
                     juce::AudioParameterFloatAttributes()
-                        .withLabel (s.unit)
+                        .withLabel (juce::String (s.unit) == "s" || juce::String (s.unit) == "ms" || juce::String (s.unit) == "dB" ? "" : s.unit)   // those three are written into the value itself ("80ms", "-6.0dB")
                         .withStringFromValueFunction ([&s] (float v, int) { return formatValue (s, v); })
-                        .withValueFromStringFunction ([] (const juce::String& t) { return parseValue (t); })));
+                        .withValueFromStringFunction ([&s] (const juce::String& t) { return parseValue (s, t); })));
                 break;
             }
             case ParamKind::Int:

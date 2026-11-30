@@ -50,6 +50,8 @@ const juce::StringArray& reverbTypeNames();
 
 // Advanced parameters live behind a section's "..." button rather than on the panel.
 bool isAdvancedParam (const char* id);
+float parseParamText (const ParamSpec&, const juce::String& text);   // "1.2k", "12ms", "0,5", "50%", "-6dB": the value in the parameter's own unit
+bool readsAsNumber (const juce::String& text);                       // starts as a number does
 
 // Modulation: kNumModSlots connections of source -> target x amount. Targets are
 // a few virtual ones (pitch, amp, pan) followed by every float parameter.
@@ -383,7 +385,9 @@ struct SynthParams
 {
     float v[kNumParams] {};
     float get(P p) const noexcept { return v[static_cast<int>(p)]; }
-    int geti(P p) const noexcept { return static_cast<int>(v[static_cast<int>(p)] + 0.5f); }
+    // Rounded to the nearest whole number, below zero as well: adding a half and cutting the fraction off
+    // turned -12 into -11, so every negative Coarse played a semitone sharp.
+    int geti(P p) const noexcept { return juce::roundToInt (v[static_cast<int>(p)]); }
 };
 
 } // namespace stacks

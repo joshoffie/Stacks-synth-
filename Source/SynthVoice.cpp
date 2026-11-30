@@ -160,6 +160,7 @@ void SynthVoice::hardReset() noexcept
     filterEnv.reset();
     modEnv.reset();
     for (auto& f : filters) f.reset();
+    if (oscOversampling != nullptr) oscOversampling->reset();   // whatever was in its filters (a bad value included) goes with the note
     gainsPrimed = false;
 }
 
@@ -258,8 +259,8 @@ void SynthVoice::stopNote (float, bool allowTailOff)
     pending.armed = false;
     if (ampEnv.isActive() || sampler.isActive())
     {
+        if (! fadePending) fadeRemaining = kFadeSamples;   // already fading (stopped twice in a row): it goes on from where it is, not back to full level
         fadePending = true;
-        fadeRemaining = kFadeSamples;
     }
     else
         hardReset();
@@ -309,12 +310,10 @@ float SynthVoice::lfoValueFor (int k, const SynthParams& p, int sampleInBlock, i
     const float phaseOffset = p.get (lfoPhaseParam (k));
     const float sr = (float) getSampleRate();
 
-    float rate;
-    const float beats = lfoSyncBeats (p.geti (lfoSyncParam (k)));
-    if (beats > 0.0f)
-        rate = (float) (ctx.bpm / 60.0) / beats;
-    else
-        rate = p.get (lfoRateParam (k));
+    // The rate the whole instrument has for this LFO: the tempo-synced one, or the knob with whatever is
+    // connected to it. (The per-note LFO used to read the bare knob, so a connection to its Rate, the
+    // mod wheel say, did nothing in Note mode while it worked in Free mode.)
+    const float rate = ctx.lfoRateHz[k];
 
     float phase;
     if (noteMode)
@@ -839,6 +838,14 @@ void SynthVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSample
             oscOversampling->processSamplesDown (buses);
 
         // ---- the sample oscillator joins bus 1 ---------------------------------
+        // The file was replaced or removed under a sounding note: the old one is about to be freed, so the
+        // note goes on with the new one (or without). Checked whatever the mode: a pointer left behind
+        // while the sample is switched off would be read the moment it is switched on again.
+        if (sampler.isActive() && ctx.samples != nullptr && sampler.playing() != ctx.samples->current())
+        {
+            if (const auto* now = ctx.samples->current()) sampler.start (now, getSampleRate(), sampler.startedNote());
+            else                                          sampler.stop();
+        }
         if (sampler.isActive() && p.geti (P::smp_mode) > 0)
         {
             SamplerParams sp;
@@ -946,6 +953,7 @@ void SynthVoice::renderNextBlock (juce::AudioBuffer<float>& out, int startSample
             clearCurrentNote();
             for (auto& f : filters) f.reset();
             sampler.stop();
+            gainsPrimed = false;   // the next note on this voice starts at its own level, not gliding from this one's
             break;
         }
     }

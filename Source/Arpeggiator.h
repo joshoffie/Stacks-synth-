@@ -28,6 +28,7 @@ public:
     void prepare (double sampleRate);
     void reset();
     void process (juce::MidiBuffer& midi, int numSamples, const Params&, double bpm, std::optional<double> ppqAtBlockStart, bool hostPlaying);
+    void forget (int note) noexcept;   // this key is no longer part of the pattern, latched or not (an audition's notes when it ends); audio thread, before process
 
     static double beatsPerStep (int rate) noexcept;
 
@@ -41,7 +42,10 @@ private:
     juce::MidiBuffer scratch;
     static constexpr int kMaxHeld = 64;
     double sr = 48000.0;
-    double samplesIntoStep = 0.0;
+    double untilStep = -1.0;           // samples until the next step starts; < 0: not known yet
+    juce::int64 gridStep = 0;          // while locked to the host: the number of the next step on its grid
+    bool locked = false;               // the last block followed the host's grid
+    double expectedPos = 0.0;          // where the host should be at the next block if it just plays on (in steps)
     int stepIndex = 0, orderCounter = 0;
     int playingNote = -1, playingChannel = 1;
     double noteOffIn = -1.0;           // samples until the sounding note ends, <0 = none

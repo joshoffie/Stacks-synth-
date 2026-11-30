@@ -148,6 +148,9 @@ StacksAudioProcessor::~StacksAudioProcessor()
         apvts.removeParameterListener (paramId (lfoShapeParam (k)), this);
     downloader.reset();
     cancelRequested = true;
+    ++generationToken;   // every job in the pool reads one of these to know it has been dropped:
+    ++tweakToken;        // without the bumps an explanation or a tweak still being written held the
+    ++explainToken;      // host's window for up to the whole wait below
     pool.removeAllJobs (true, 30000);   // a model load can't be interrupted; give it time
 }
 
@@ -171,6 +174,12 @@ void StacksAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     hyper.prepare (sampleRate, samplesPerBlock);
     tape.prepare (sampleRate, samplesPerBlock);
     fxBuffer.setSize (2, juce::jmax (1, samplesPerBlock));
+
+    // The arpeggiator starts again above, forgetting the note it was sounding: so does the synth, and the
+    // next block hands the keys still held back to whichever of the two should have them.
+    synth.allNotesOff (0, false);
+    arpWasOn = false;
+    for (auto& ran : fxRan) ran = false;
 
     masterGain.reset (sampleRate, 0.02);
     masterGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (rawParams[(size_t) P::master_gain]->load()));
@@ -204,7 +213,7 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     {
         cut = true;
         synth.allNotesOff (0, false);
-        for (int& n : previewNotes) n = -1;
+        for (int& n : previewNotes) { if (n >= 0) arp.forget (n); n = -1; }   // (an audition note the arpeggiator was still keeping would play on under the next sound)
         previewRemaining = 0;
         chorus.reset();
         delay.reset();
@@ -219,7 +228,7 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     {
         previewPending.store (false, std::memory_order_relaxed);
         for (int n : previewNotes)
-            if (n >= 0) midi.addEvent (juce::MidiMessage::noteOff (kPreviewChannel, n), 0);
+            if (n >= 0) { midi.addEvent (juce::MidiMessage::noteOff (kPreviewChannel, n), 0); arp.forget (n); }
         for (int k = 0; k < 3; ++k)
         {
             previewNotes[k] = previewRequest.notes[k];
@@ -231,8 +240,10 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     {
         if (previewRemaining <= numSamples)
         {
+            // The audition is over whatever the sound's arpeggiator does with a released key: with Hold
+            // on it latched these notes like any others, and the audition never stopped.
             for (int& n : previewNotes)
-                if (n >= 0) { midi.addEvent (juce::MidiMessage::noteOff (kPreviewChannel, n), previewRemaining - 1); n = -1; }
+                if (n >= 0) { midi.addEvent (juce::MidiMessage::noteOff (kPreviewChannel, n), previewRemaining - 1); arp.forget (n); n = -1; }
             previewRemaining = 0;
         }
         else
@@ -430,6 +441,8 @@ void StacksAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
             if (ch == 1)
                 voiceContext.masterPressure = v;
         }
+        else if (m.isController() && m.getControllerNumber() == 1)
+            voiceContext.modWheel.store ((float) m.getControllerValue() / 127.0f);   // the wheel moved with no note sounding: the next note still starts from where it is
         else if (m.isPitchWheel() && ch == 1)
             voiceContext.masterBend = (float) (m.getPitchWheelValue() - 8192) / 8192.0f * (float) params.geti (P::bend_range);
     }
@@ -669,6 +682,27 @@ void StacksAudioProcessor::processEffects (juce::AudioBuffer<float>& buffer)
     int order[kNumFx];
     for (int e = 0; e < kNumFx; ++e) order[e] = e;
     std::stable_sort (order, order + kNumFx, [&] (int a, int b) { return fxParams.geti (fxPosParam (a)) < fxParams.geti (fxPosParam (b)); });
+    // Which effects run this block. One that comes back after being skipped (switched out of the chain,
+    // or a chorus or reverb whose mix sat at nothing) starts empty: what was in it when it last ran, the
+    // repeats of a minute ago or a frozen tail, would otherwise play out now.
+    bool runs[kNumFx];
+    for (int e = 0; e < kNumFx; ++e)
+    {
+        runs[e] = fxParams.geti (fxOnParam (e)) != 0 && (e != 2 || cp.mix > 0.0005f) && (e != 6 || rp.mix > 0.0005f);
+        if (runs[e] && ! fxRan[e])
+            switch (e)
+            {
+                case 0: distortion.reset(); break;
+                case 1: eq.reset(); break;
+                case 2: chorus.reset(); break;
+                case 3: hyper.reset(); break;
+                case 4: tape.reset(); break;
+                case 5: delay.reset(); break;
+                case 6: reverb.reset(); break;
+                default: compressor.reset(); break;
+            }
+        fxRan[e] = runs[e];
+    }
     // A host may hand over more samples than it announced in prepareToPlay; the
     // effects are sized for that number, so bigger blocks go through in pieces.
     for (int offset = 0; offset < n; offset += preparedBlockSize)
@@ -677,29 +711,35 @@ void StacksAudioProcessor::processEffects (juce::AudioBuffer<float>& buffer)
         juce::AudioBuffer<float> part (target->getArrayOfWritePointers(), 2, offset, len);
         for (int e : order)
         {
-            if (fxParams.geti (fxOnParam (e)) == 0)
+            if (! runs[e])
                 continue;
             switch (e)
             {
                 case 0: distortion.process (part, dist); break;
                 case 1: eq.process (part, eqp); break;
-                case 2: if (cp.mix > 0.0005f) chorus.process (part, cp); break;
+                case 2: chorus.process (part, cp); break;
                 case 3: hyper.process (part, hp); break;
                 case 4: tape.process (part, tp); break;
                 case 5: delay.process (part, dp, currentBpm); break;   // always runs so repeats ring out when the mix is pulled down
-                case 6: if (rp.mix > 0.0005f) reverb.process (part, rp); break;
+                case 6: reverb.process (part, rp); break;
                 default: compressor.process (part, comp); break;
             }
         }
     }
 
-    // A bad value anywhere would otherwise circle in the delay and reverb lines
-    // for good: drop the block and start the effects clean.
-    if (! std::isfinite (target->getSample (0, n - 1)) || ! std::isfinite (target->getSample (1, n - 1))
-        || ! std::isfinite (target->getSample (0, 0)) || ! std::isfinite (target->getSample (1, 0)))
+    // A bad value anywhere would otherwise circle in the delay and reverb lines (and the EQ's filters)
+    // for good: drop the block and start the effects clean. The whole block is looked at, not its two
+    // ends: x - x is zero for every number and not for a value that is none.
+    float bad = 0.0f;
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        const float* x = target->getReadPointer (ch);
+        for (int i = 0; i < n; ++i) bad += x[i] - x[i];
+    }
+    if (! (bad == 0.0f))
     {
         target->clear();
-        chorus.reset(); delay.reset(); reverb.reset(); hyper.reset(); tape.reset(); distortion.reset(); compressor.reset();
+        chorus.reset(); delay.reset(); reverb.reset(); hyper.reset(); tape.reset(); distortion.reset(); compressor.reset(); eq.reset();
     }
 
     if (mono)
@@ -730,6 +770,7 @@ juce::AudioProcessorEditor* StacksAudioProcessor::createEditor()
 void StacksAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::ValueTree root ("StacksState");
+    root.setProperty ("targets", 1, nullptr);   // which numbering the connections' targets are in: see mendTargetNumbers
     root.appendChild (apvts.copyState(), nullptr);
 
     juce::ValueTree lab ("Lab");
@@ -738,6 +779,40 @@ void StacksAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     if (auto xml = root.createXml())
         copyXmlToBinary (*xml, destData);
+}
+
+// A connection's target is saved as its number in the list of targets. For a few builds Life Speed was in
+// that list, which moved every target after it up by one; a state written by one of those builds carries
+// a Life Speed value and no "targets" mark. Its connections are put back to the numbers every other
+// build uses (and one that pointed at Life Speed itself is switched off).
+static void mendTargetNumbers (const juce::ValueTree& root, juce::ValueTree parameters)
+{
+    if (root.hasProperty ("targets") || ! parameters.getChildWithProperty ("id", "life_speed").isValid())
+        return;
+    int wasLifeSpeed = -1;   // the number Life Speed had: the one the next target after it has now
+    for (int i = (int) P::life_speed + 1; i < kNumParams && wasLifeSpeed < 0; ++i)
+        if (modTargetForParam (i) > 0) wasLifeSpeed = modTargetForParam (i);
+    if (wasLifeSpeed < 0)
+        return;
+    for (int slot = 0; slot < kNumModSlots; ++slot)
+    {
+        auto dest = parameters.getChildWithProperty ("id", paramId (modDestParam (slot)));
+        if (! dest.isValid())
+            continue;
+        const int target = juce::roundToInt ((double) dest.getProperty ("value"));
+        if (target == wasLifeSpeed)      dest.setProperty ("value", 0.0, nullptr);
+        else if (target > wasLifeSpeed)  dest.setProperty ("value", (double) (target - 1), nullptr);
+    }
+}
+
+// replaceState leaves a parameter the state does not name where it happens to be (one added since the
+// state was saved, like Life Speed): it goes to its default, as it would on a freshly opened copy.
+static void resetParametersMissingFrom (const juce::ValueTree& parameters, juce::AudioProcessorValueTreeState& apvts)
+{
+    for (const auto& sp : paramSpecs())
+        if (! parameters.getChildWithProperty ("id", sp.id).isValid())
+            if (auto* param = apvts.getParameter (sp.id))
+                param->setValueNotifyingHost (param->getDefaultValue());
 }
 
 void StacksAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -751,12 +826,22 @@ void StacksAudioProcessor::setStateInformation (const void* data, int sizeInByte
         return;
 
     ++generationToken;   // a batch still running belongs to the state being replaced
+    dropPendingTweak();
+    if (labState.generating)   // its callbacks are stale now, so nothing else would ever end it
+    {
+        labState.generating = false;
+        labState.status = {};
+        labState.progress = -1.0f;
+        labState.progressDetail = {};
+    }
     if (root.hasType ("StacksState"))
     {
         auto state = root.getChildWithName (apvts.state.getType());
         if (state.isValid())
         {
+            mendTargetNumbers (root, state);
             apvts.replaceState (state);
+            resetParametersMissingFrom (state, apvts);
             attachStateListeners();
             rebuildLfoTables();
             reloadUserWaves();
@@ -779,6 +864,7 @@ void StacksAudioProcessor::setStateInformation (const void* data, int sizeInByte
     else if (root.hasType (apvts.state.getType()))
     {
         apvts.replaceState (root);
+        resetParametersMissingFrom (root, apvts);
         attachStateListeners();
         rebuildLfoTables();
         reloadUserWaves();
@@ -949,7 +1035,7 @@ void StacksAudioProcessor::autoSaveGeneration()
     folder.createDirectory();
     for (const auto& c : labState.candidates)
     {
-        auto file = folder.getNonexistentChildFile (juce::File::createLegalFileName (c.name.isEmpty() ? "Patch" : c.name), ".json", false);
+        auto file = folder.getNonexistentChildFile (fileNameFor (c.name), ".json", false);
         file.replaceWithText (c.toJson());
     }
 }
@@ -973,10 +1059,15 @@ void StacksAudioProcessor::applyPatch (const Patch& patchIn)
 {
     if (! applyingUndo)
         pushUndoSnapshot();
+    dropPendingTweak();        // a tweak the model is still writing was worked out for the sound before this one
     Patch p = patchIn;
     ensureMacroRoutings (p);   // every sound answers the big knobs
     p.applyTo (apvts);
-    reloadLifeHold();          // a sound's frozen tables (or none) take hold with it, not a moment later
+    // What travels beside the knobs (the designed tables, the sample, drawn LFO shapes, the lane, a
+    // Freeze) takes hold with them, not a message later: the audition that follows used to start on
+    // the table or the sample of the sound before and change to its own a moment into the note.
+    cancelPendingUpdate();
+    handleAsyncUpdate();
     patchName = p.name;
     patchCategory = p.category;
     patchOrigin = p.origin;
@@ -987,15 +1078,30 @@ void StacksAudioProcessor::applyPatch (const Patch& patchIn)
     loadedKey = ratingKey (patchIn);   // as generated, before the macro routings and the knobs' rounding
 }
 
+// The knobs, and what a player changes beside them: a drawn LFO shape, the lane, the sample, a Freeze.
+// (Compared on the knobs alone, a sound that had only been frozen read as unchanged, and "Keep this
+// sound" lit its row and wrote nothing.) All four are stored as text that only the player's own edits
+// and a loaded sound ever write, so they compare exactly.
 bool StacksAudioProcessor::currentIsEdited() const
 {
-    return ! Patch::capture (apvts).sameValuesAs (loadedSnapshot);
+    const auto now = Patch::capture (apvts);
+    return ! now.sameValuesAs (loadedSnapshot) || now.lfoShapes != loadedSnapshot.lfoShapes || now.seqSteps != loadedSnapshot.seqSteps
+        || now.sampleFile != loadedSnapshot.sampleFile || now.lifeHold != loadedSnapshot.lifeHold;
+}
+
+// Two snapshots are one undo step only when nothing the player can change differs: the knobs, and
+// what lives beside them (a drawn LFO shape, the lane, the sample, the tables, a Freeze). Comparing the
+// knobs alone dropped every step that changed only one of those.
+static bool sameSound (const Patch& a, const Patch& b)
+{
+    return a.sameValuesAs (b) && a.name == b.name && a.lfoShapes == b.lfoShapes && a.seqSteps == b.seqSteps
+        && a.sampleFile == b.sampleFile && a.lifeHold == b.lifeHold && a.userWaves == b.userWaves && a.waves == b.waves;
 }
 
 void StacksAudioProcessor::pushUndoSnapshot()
 {
     auto snap = currentPatch();
-    if (! undoStack.empty() && undoStack.back().sameValuesAs (snap) && undoStack.back().name == snap.name)
+    if (! undoStack.empty() && sameSound (undoStack.back(), snap))
         return;
     undoStack.push_back (std::move (snap));
     if (undoStack.size() > 60)
@@ -1010,6 +1116,24 @@ void StacksAudioProcessor::parameterGestureChanged (int, bool gestureIsStarting)
         pushUndoSnapshot();
 }
 
+// After an undo or redo the block marked as playing is the one whose sound is loaded again, or none:
+// left as it was, Grow, Evolve and Save went on treating the block from before the undo as the parent.
+void StacksAudioProcessor::matchAuditionedToLoaded()
+{
+    const auto now = currentPatch();
+    labState.auditioned = -1;
+    for (size_t i = 0; i < labState.candidates.size(); ++i)
+    {
+        auto candidate = labState.candidates[i];
+        ensureMacroRoutings (candidate);   // as applyPatch loads it
+        if (candidate.name == now.name && candidate.sameValuesAs (now))
+        {
+            labState.auditioned = (int) i;
+            break;
+        }
+    }
+}
+
 void StacksAudioProcessor::undo()
 {
     if (undoStack.empty()) return;
@@ -1019,6 +1143,7 @@ void StacksAudioProcessor::undo()
     applyingUndo = true;
     applyPatch (p);
     applyingUndo = false;
+    matchAuditionedToLoaded();
     labState.status = "Undo";
     labBroadcaster.sendChangeMessage();
 }
@@ -1032,6 +1157,7 @@ void StacksAudioProcessor::redo()
     applyingUndo = true;
     applyPatch (p);
     applyingUndo = false;
+    matchAuditionedToLoaded();
     labState.status = "Redo";
     labBroadcaster.sendChangeMessage();
 }
@@ -1071,7 +1197,7 @@ void StacksAudioProcessor::markTourSeen (const juce::String& screen)
 }
 void StacksAudioProcessor::resetTours()
 {
-    for (auto* screen : { "home", "results", "synth" })
+    for (auto* screen : { "simple", "synth", "home", "results" })   // the two screens' tours, and the keys the earlier ones used
         settings().removeValue (juce::String ("tour_") + screen);
     settings().saveIfNeeded();
 }
@@ -1088,6 +1214,8 @@ void StacksAudioProcessor::loadEngineFromSettings()
     const auto kind = s.getValue ("engine", "builtin");   // Qwen3 4B out of the box; it downloads itself on first use
     choice.kind  = kind == "ollama" ? EngineKind::Ollama : kind == "builtin" ? EngineKind::Builtin : EngineKind::Random;
     choice.model = s.getValue ("model", "qwen3-4b");
+    if (choice.model.startsWith ("file:"))   // the player's own model file, written down while the data folder had its former name
+        choice.model = "file:" + product::adoptPath (choice.model.fromFirstOccurrenceOf ("file:", false, false));
     if (choice.kind != EngineKind::Random && choice.model.isEmpty())
         choice.kind = EngineKind::Random;
     engineChoice = choice;
@@ -1155,6 +1283,30 @@ int StacksAudioProcessor::firstFreeUserSlot() const
     return 0;
 }
 
+// A file brought into one of the shared folders keeps its name when it can. A different file already
+// there under that name is left as it is, because sounds saved earlier name it: the new one goes in
+// beside it under the next free name. (It used to replace the old one when the sizes differed, which
+// changed every sound that used it, and to be skipped when the sizes matched, which loaded the old
+// audio under the new file's name.) The same file again is not copied twice.
+static juce::File adoptIntoFolder (const juce::File& source, const juce::File& dir, bool& copied)
+{
+    copied = true;
+    auto target = dir.getChildFile (source.getFileName());
+    if (source.isAChildOf (dir))
+        return target;
+    if (target.existsAsFile())
+    {
+        if (target.hasIdenticalContentTo (source))
+            return target;
+        for (const auto& numbered : dir.findChildFiles (juce::File::findFiles, false, source.getFileNameWithoutExtension() + "(*)" + source.getFileExtension()))
+            if (numbered.hasIdenticalContentTo (source))
+                return numbered;   // this very file, brought in before under the next free name
+        target = dir.getNonexistentChildFile (source.getFileNameWithoutExtension(), source.getFileExtension(), true);
+    }
+    copied = source.copyFileTo (target);
+    return target;
+}
+
 bool StacksAudioProcessor::importWavetable (const juce::File& source, int slot, juce::String& error)
 {
     if (! source.existsAsFile())
@@ -1164,19 +1316,20 @@ bool StacksAudioProcessor::importWavetable (const juce::File& source, int slot, 
     }
     const auto dir = wavetablesDirectory();
     dir.createDirectory();
-    auto target = dir.getChildFile (source.getFileName());
-    if (! source.isAChildOf (dir) && (! target.existsAsFile() || target.getSize() != source.getSize()))
-        if (! source.copyFileTo (target))
-        {
-            error = "could not copy the file into the Cuttlefish wavetables folder";
-            return false;
-        }
+    bool copied = true;
+    const auto target = adoptIntoFolder (source, dir, copied);
+    if (! copied)
+    {
+        error = "could not copy the file into the Cuttlefish wavetables folder";
+        return false;
+    }
 
     auto table = loadUserTable (target, error);
     if (table == nullptr)
         return false;
 
     slot = juce::jlimit (0, UserWavetables::kUserSlots - 1, slot);
+    pushUndoSnapshot();   // the table that was in this slot, to take the import back
     userWaves.set (slot, std::move (table));
     auto waves = apvts.state.getOrCreateChildWithName (Patch::userWavesTreeType(), nullptr);
     waves.setProperty (Patch::userWaveProperty (slot), target.getFileName(), nullptr);
@@ -1354,7 +1507,7 @@ void StacksAudioProcessor::addHeldKeys (juce::MidiBuffer& midi) const
 {
     for (int n = 0; n < 128; ++n)
         for (int ch = 1; ch <= 16; ++ch)
-            if ((keysHeldBefore[n] & (1u << (ch - 1))) != 0)
+            if ((keysHeldBefore[n] & keysHeld[n] & (1u << (ch - 1))) != 0)   // held before this block and still held: a key let go in this very block is not pressed again
                 midi.addEvent (juce::MidiMessage::noteOn (ch, n, (juce::uint8) juce::jmax (1, (int) keyVelocity[n])), 0);
 }
 
@@ -1377,6 +1530,7 @@ bool StacksAudioProcessor::lifeFrozen() const
 
 void StacksAudioProcessor::setLifeFrozen (bool frozen)
 {
+    pushUndoSnapshot();   // Freeze is part of the sound: one step of its own to take back
     auto tree = apvts.state.getOrCreateChildWithName (Patch::lifeHoldTreeType(), nullptr);
     if (! frozen)
         tree.removeProperty (Patch::lifeHoldProperty(), nullptr);
@@ -1513,13 +1667,13 @@ bool StacksAudioProcessor::importSample (const juce::File& source, juce::String&
     }
     const auto dir = samplesDirectory();
     dir.createDirectory();
-    auto target = dir.getChildFile (source.getFileName());
-    if (! source.isAChildOf (dir) && (! target.existsAsFile() || target.getSize() != source.getSize()))
-        if (! source.copyFileTo (target))
-        {
-            error = "could not copy the file into the Cuttlefish Samples folder";
-            return false;
-        }
+    bool copied = true;
+    const auto target = adoptIntoFolder (source, dir, copied);
+    if (! copied)
+    {
+        error = "could not copy the file into the Cuttlefish Samples folder";
+        return false;
+    }
     auto data = samples.read (target, error);
     if (data == nullptr)
         return false;
@@ -1847,6 +2001,7 @@ void StacksAudioProcessor::cancelDownload()
     if (! isDownloading())
         return;
     downloader.reset();
+    pendingRequest.reset();   // the click that waited on this download is not run by a later one
     labState.status = "Download canceled";
     labBroadcaster.sendChangeMessage();
 }
@@ -1877,13 +2032,15 @@ void StacksAudioProcessor::refreshOllamaModels()
 //==============================================================================
 void StacksAudioProcessor::requestNewBatch (const juce::String& hint, float variation, const juce::String& displayName)
 {
-    startFreshTree();   // a batch from nothing in the tree is a new sound: its tree starts here
+    if (labState.generating)
+        return;   // one batch at a time, and the tree it is filling is left as it is
     GenerationRequest req;
     req.hint = hint;
     req.displayName = displayName;
     req.variation = variation;
     req.count = kAiPatchesPerBatch;   // five, all grown; no random filler
-    req.generation = labState.generation + 1;
+    req.freshTree = true;             // a batch from nothing in the tree is a new sound: its tree starts when the batch does
+    req.generation = 1;
     startGeneration (std::move (req));
 }
 
@@ -2001,6 +2158,8 @@ void StacksAudioProcessor::startGeneration (GenerationRequest req)
                 labState.status = "Still downloading the sound engine - your request runs when it lands";
             else if (startModelDownload (engineChoice.model))
                 labState.status = "Downloading the sound engine first (" + juce::String (info->bytes / 1000000) + " MB) - your request runs when it lands";
+            else
+                pendingRequest.reset();   // the download never started: nothing will run this later
             labBroadcaster.sendChangeMessage();
             return;
         }
@@ -2008,6 +2167,8 @@ void StacksAudioProcessor::startGeneration (GenerationRequest req)
 
     const int token = ++generationToken;
     cancelRequested = false;
+    if (req.freshTree)
+        startFreshTree();   // only now that the batch is certain to start: a parked or refused request leaves the tree alone
 
     // The new batch replaces the old list right away so streamed results have
     // somewhere to land. The sound that is loaded stays exactly as it is.
@@ -2016,6 +2177,7 @@ void StacksAudioProcessor::startGeneration (GenerationRequest req)
         labState.history.push_back ({ std::move (labState.candidates), labState.seed, labState.seedIsPatch, labState.generation, labState.currentParents });
         if (labState.history.size() > 60)
         {
+            ++labState.treeSerial;   // every place in the tree has moved by one
             labState.history.erase (labState.history.begin());
             for (auto& gen : labState.history) for (auto& p : gen.parents) --p.first;   // the tree lost its first column
             for (auto& p : req.parentRefs) --p.first;
@@ -2135,6 +2297,8 @@ void StacksAudioProcessor::addCandidate (int token, Patch p)
 
     // Appended, never auditioned automatically: the panel groups AI ideas and
     // random variations, and the player decides what to hear next.
+    p.filePath.clear();    // a new sound: not its parent's file in the library (Save used to offer to overwrite the parent with it)
+    p.favourite = false;   // and not hearted because its parent was
     labState.candidates.push_back (std::move (p));
     labBroadcaster.sendChangeMessage();
 }
@@ -2501,11 +2665,27 @@ void StacksAudioProcessor::makeItA (const juce::String& shape)
     applyTweak (changes, pluck ? "Pluck: a quick start and a short ring" : "Pad: a slow start, held, with a long tail");
 }
 
+// A reply the model is still writing was worked out for the sound that was loaded when it was asked.
+void StacksAudioProcessor::dropPendingTweak()
+{
+    ++tweakToken;
+    if (labState.tweaking)
+    {
+        labState.tweaking = false;
+        labState.status = {};
+    }
+}
+
 void StacksAudioProcessor::clearLab()
 {
     cancelGeneration();
+    ++generationToken;   // what a batch still running writes from here on belongs to the tree that was cleared
+    cancelRequested = false;
+    pendingRequest.reset();
     ++tweakToken;
+    const int nextTree = labState.treeSerial + 1;
     labState = LabState();
+    labState.treeSerial = nextTree;
     labBroadcaster.sendChangeMessage();
 }
 
@@ -2651,6 +2831,8 @@ void StacksAudioProcessor::setCurrentTags (const juce::StringArray& tags)
 static bool rewritePresetFile (const juce::File& file, const std::function<void (Patch&)>& edit)
 {
     const auto parsed = juce::JSON::parse (file.loadFileAsString());
+    if (StacksAudioProcessor::holdsNoSounds (file) || ! Patch::looksLikePatch (parsed))
+        return false;   // the theme or a skin's manifest: read as a patch it would be written back as an Init sound
     auto p = Patch::fromVar (parsed);
     if (! p)
         return false;
@@ -2736,6 +2918,24 @@ juce::File StacksAudioProcessor::libraryRoot()
     return product::libraryDirectory();
 }
 
+// A sound's (or a folder's) name as a file name: what the system forbids is dropped, and so is a
+// leading "~" or "." (JUCE reads "~name" as a path of its own, outside the folder it was meant for,
+// so the save failed; a leading dot hides the file).
+juce::String StacksAudioProcessor::fileNameFor (const juce::String& name)
+{
+    const auto legal = juce::File::createLegalFileName (name).trimCharactersAtStart ("~. ");
+    return legal.isEmpty() ? juce::String ("Patch") : legal;
+}
+
+bool StacksAudioProcessor::holdsNoSounds (const juce::File& folderOrFile)
+{
+    const auto root = libraryRoot();
+    for (const char* name : { "Samples", "Taste", "skin" })
+        if (folderOrFile == root.getChildFile (name) || folderOrFile.isAChildOf (root.getChildFile (name)))
+            return true;
+    return folderOrFile.getFileName() == "theme.json" || folderOrFile.getFileName() == "skin.json";
+}
+
 juce::File StacksAudioProcessor::historyRoot()
 {
     return ModelManager::appDataDirectory().getChildFile ("history");
@@ -2785,7 +2985,7 @@ juce::File StacksAudioProcessor::savePatchToLibrary (Patch& p, const juce::File&
     folder.createDirectory();
     juce::File file (p.filePath);
     if (! file.existsAsFile() || ! file.isAChildOf (libraryRoot()))
-        file = folder.getNonexistentChildFile (juce::File::createLegalFileName (p.name.isEmpty() ? "Patch" : p.name), ".json", false);
+        file = folder.getNonexistentChildFile (fileNameFor (p.name), ".json", false);
     auto v = p.toVar();
     if (tree.isObject())
         if (auto* obj = v.getDynamicObject()) obj->setProperty ("tree", tree);
@@ -2808,8 +3008,10 @@ juce::File StacksAudioProcessor::savePreset (const juce::String& name, const juc
     patchTags = p.tags;
     // Overwrite only the loaded file itself (same folder, same name) unless a new file was asked for.
     juce::File existing (p.filePath);
+    // (Both names go through the same rule: a file renamed in Finder to something with a "#" or a ","
+    // in it never matched its own name, and a second file was written while the status said "saved".)
     if (asNewFile || ! (existing.existsAsFile() && existing.getParentDirectory() == folder
-                        && existing.getFileNameWithoutExtension() == juce::File::createLegalFileName (p.name)))
+                        && fileNameFor (existing.getFileNameWithoutExtension()) == fileNameFor (p.name)))
         p.filePath.clear();
     const auto file = savePatchToLibrary (p, folder, treeToVar());   // the runs that led here travel with the preset
     if (file == juce::File())
@@ -2834,7 +3036,8 @@ std::vector<juce::File> StacksAudioProcessor::libraryFolders() const
     auto subs = libraryRoot().findChildFiles (juce::File::findDirectories, true);
     subs.sort();
     for (const auto& f : subs)
-        folders.push_back (f);
+        if (! holdsNoSounds (f))   // Samples, Taste and a skin are not places to save a sound
+            folders.push_back (f);
     return folders;
 }
 
@@ -2879,7 +3082,10 @@ void StacksAudioProcessor::toggleFavouriteFile (const juce::File& file)
 bool StacksAudioProcessor::loadLibraryPatch (const juce::File& file)
 {
     const auto text = file.loadFileAsString();
-    auto p = Patch::fromJson (text);
+    const auto parsed = juce::JSON::parse (text);
+    if (holdsNoSounds (file) || ! Patch::looksLikePatch (parsed))
+        return false;   // JSON, but not a sound (the theme, a skin's manifest)
+    auto p = Patch::fromVar (parsed);
     if (! p)
         return false;
     p->filePath = file.getFullPathName();
@@ -2889,7 +3095,6 @@ bool StacksAudioProcessor::loadLibraryPatch (const juce::File& file)
     // preset saved without one (a factory sound) starts a fresh tree.
     if (! labState.generating)
     {
-        const auto parsed = juce::JSON::parse (text);
         auto* obj = parsed.getDynamicObject();
         if (obj != nullptr && obj->getProperty ("tree").isObject()) treeFromVar (obj->getProperty ("tree"));
         else startFreshTree();
@@ -2927,15 +3132,20 @@ juce::var StacksAudioProcessor::treeToVar() const
     obj->setProperty ("candidates", toArray (labState.candidates));
     obj->setProperty ("seed", labState.seed.toVar());
     obj->setProperty ("seedIsPatch", labState.seedIsPatch);
-    auto refsToVar = [] (const std::vector<std::pair<int, int>>& refs)
+    // The most recent 40 generations are written. A link names its parent by generation number, so
+    // every link moves down by the number of generations left out (as startGeneration does when the
+    // tree loses its first column): written unshifted, a long tree came back with every link pointing
+    // past its parent.
+    const size_t firstKept = labState.history.size() > 40 ? labState.history.size() - 40 : 0;
+    auto refsToVar = [firstKept] (const std::vector<std::pair<int, int>>& refs)
     {
         juce::Array<juce::var> arr;
-        for (const auto& r : refs) { juce::Array<juce::var> pair; pair.add (r.first); pair.add (r.second); arr.add (juce::var (pair)); }
+        for (const auto& r : refs) { juce::Array<juce::var> pair; pair.add (r.first - (int) firstKept); pair.add (r.second); arr.add (juce::var (pair)); }
         return juce::var (arr);
     };
     obj->setProperty ("parents", refsToVar (labState.currentParents));
     juce::Array<juce::var> hist;   // the family tree, most recent 40 generations
-    for (size_t i = labState.history.size() > 40 ? labState.history.size() - 40 : 0; i < labState.history.size(); ++i)
+    for (size_t i = firstKept; i < labState.history.size(); ++i)
     {
         const auto& gen = labState.history[i];
         auto* h = new juce::DynamicObject();
@@ -2967,6 +3177,7 @@ juce::String StacksAudioProcessor::labToJson() const
 
 void StacksAudioProcessor::startFreshTree()
 {
+    ++labState.treeSerial;
     labState.history.clear();
     labState.candidates.clear();
     labState.currentParents.clear();
@@ -2992,7 +3203,7 @@ void StacksAudioProcessor::labFromJson (const juce::String& json)
     treeFromVar (parsed);
     patchTags.clear();
     if (auto* t = obj->getProperty ("patchTags").getArray()) for (const auto& v : *t) patchTags.add (v.toString());
-    patchFile = obj->getProperty ("patchFile").toString();
+    patchFile = product::adoptPath (obj->getProperty ("patchFile").toString());
     patchFavourite = (bool) obj->getProperty ("patchFavourite");
     const auto savedName = obj->getProperty ("patchName").toString();
     if (savedName.isNotEmpty())
@@ -3006,6 +3217,7 @@ void StacksAudioProcessor::treeFromVar (const juce::var& parsed)
     auto* obj = parsed.getDynamicObject();
     if (obj == nullptr)
         return;
+    ++labState.treeSerial;
 
     auto readArray = [] (const juce::var& v)
     {

@@ -187,6 +187,8 @@ private:
     int seenTweakSerial = 0;
     bool sawGenerating = false;   // written markers are cleared when a batch ends
     ParamKnob* delayTimeKnob = nullptr;                      // dims while the delay is tempo-synced
+    std::unique_ptr<juce::Component> advancedContent;        // the "..." pop-out's knobs, and the box around them: owned here,
+    std::unique_ptr<juce::CallOutBox> advancedCallout;       // so nothing outside the plug-in can be left holding them
 };
 
 } // namespace stacks

@@ -101,6 +101,36 @@ namespace
     };
 }
 
+// Two chores of the whole window.
+//  - After a click anywhere but in a text box, the keys belong to the window again. A clicked button
+//    used to keep the keyboard focus, so Return or Enter (transport keys in a host) pressed it once
+//    more: Evolve turned into Stop, Undo undid twice. And a name being typed stayed open when the
+//    next click was on a dial, with the note keys typing into it.
+//  - The undo and redo arrows follow what can be undone. Nothing tells the window when a knob move
+//    adds a step, so they are looked at a few times a second.
+struct StacksAudioProcessorEditor::Upkeep : public juce::MouseListener,
+                                            private juce::Timer
+{
+    explicit Upkeep (StacksAudioProcessorEditor& e) : editor (e) { startTimerHz (5); }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        for (auto* c = e.originalComponent; c != nullptr; c = c->getParentComponent())
+            if (dynamic_cast<juce::TextEditor*> (c) != nullptr || c == &editor.keyboard)
+                return;   // typing goes on; the on-screen keyboard looks after its own keys
+        if (editor.isShowing())
+            editor.grabKeyboardFocus();
+    }
+
+    void timerCallback() override
+    {
+        editor.undoButton.setEnabled (editor.synthProcessor.canUndo());
+        editor.redoButton.setEnabled (editor.synthProcessor.canRedo());
+    }
+
+    StacksAudioProcessorEditor& editor;
+};
+
 StacksAudioProcessorEditor::StacksAudioProcessorEditor (StacksAudioProcessor& p)
     : AudioProcessorEditor (&p),
       synthProcessor (p),
@@ -192,6 +222,8 @@ StacksAudioProcessorEditor::StacksAudioProcessorEditor (StacksAudioProcessor& p)
 
     synthProcessor.labBroadcaster.addChangeListener (this);
     changeListenerCallback (nullptr);
+    upkeep = std::make_unique<Upkeep> (*this);
+    content.addMouseListener (upkeep.get(), true);   // every click inside the window, whatever it lands on
 
     content.addChildComponent (tour);   // added last so it sits over everything
     juce::Timer::callAfterDelay (700, [safe = juce::Component::SafePointer<StacksAudioProcessorEditor> (this)]
@@ -235,14 +267,29 @@ void StacksAudioProcessorEditor::applyStoredScale()
 
 StacksAudioProcessorEditor::~StacksAudioProcessorEditor()
 {
+    if (upkeep != nullptr) content.removeMouseListener (upkeep.get());
+    upkeep.reset();
+    letGoOfKeys();                    // a key or a mouse button still down on the keyboard: with the window gone nothing would end its note
     settingsWindow.deleteAndZero();   // it talks to the processor; it must not outlive the editor
     synthProcessor.labBroadcaster.removeChangeListener (this);
     setLookAndFeel (nullptr);
 }
 
+void StacksAudioProcessorEditor::letGoOfKeys()
+{
+    keyboard.releaseHeld();
+    heldRatingKey = 0;
+}
+
+// Another window or the host takes the keys (a click outside, Cmd-Tab): the key-up of a note being
+// held goes there, so it is let go here.
+void StacksAudioProcessorEditor::focusLost (FocusChangeType)                    { if (! hasKeyboardFocus (true)) letGoOfKeys(); }
+void StacksAudioProcessorEditor::focusOfChildComponentChanged (FocusChangeType) { if (! hasKeyboardFocus (true)) letGoOfKeys(); }
+
 void StacksAudioProcessorEditor::changeListenerCallback (juce::ChangeBroadcaster*)
 {
-    patchName.setText (synthProcessor.currentPatchName(), juce::dontSendNotification);
+    if (! patchName.isBeingEdited())   // any update used to close the box and throw away what was being typed
+        patchName.setText (synthProcessor.currentPatchName(), juce::dontSendNotification);
     undoButton.setEnabled (synthProcessor.canUndo());
     redoButton.setEnabled (synthProcessor.canRedo());
     if (! layingOut)
@@ -295,7 +342,7 @@ void StacksAudioProcessorEditor::maybeStartTour()
     if (screen.isEmpty())
         return;
     synthProcessor.markTourSeen (screen);   // once, even if another instance is open too
-    tour.setBounds (getLocalBounds());
+    tour.setBounds (content.getLocalBounds());   // the overlay lives in the design-size picture, not in window pixels
     tour.toFront (false);
     tour.start (std::move (steps), {});
 }
@@ -332,7 +379,14 @@ bool StacksAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
         for (int d = 0; d < 5 && verdict == 0; ++d) if (code == pads[d]) verdict = d + 1;
         if (verdict > 0)
         {
-            synthProcessor.rateCurrent (verdict);
+            // A held key repeats: that is one rating, not one per repeat. (If its key-up never
+            // reached this window, the same key counts again after a pause.)
+            const auto now = juce::Time::getMillisecondCounter();
+            const bool repeat = heldRatingKey == code && now - heldRatingMs < 2500;
+            heldRatingKey = code;
+            heldRatingMs = now;
+            if (! repeat)
+                synthProcessor.rateCurrent (verdict);
             return true;
         }
     }
@@ -350,6 +404,8 @@ bool StacksAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
 
 bool StacksAudioProcessorEditor::keyStateChanged (bool isKeyDown)
 {
+    if (heldRatingKey != 0 && ! juce::KeyPress::isKeyCurrentlyDown (heldRatingKey))
+        heldRatingKey = 0;   // the rating key came up: its next press is a new rating
     if (keyboard.hasKeyboardFocus (false))
         return false;   // it handles its own keys
     return keyboard.keyStateChanged (isKeyDown);

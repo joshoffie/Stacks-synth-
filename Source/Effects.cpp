@@ -453,6 +453,15 @@ void EqFx::prepare (double sampleRate, int maxBlock)
     juce::ignoreUnused (maxBlock);
     sr = sampleRate;
     primed = false;
+    // Each filter gets coefficients of its own, of the size it will always have: process() then writes new
+    // values into them in place, and never allocates on the audio thread.
+    using Make = juce::dsp::IIR::ArrayCoefficients<float>;
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        low[ch].coefficients  = new juce::dsp::IIR::Coefficients<float> (Make::makeLowShelf (sr, 150.0f, 0.707f, 1.0f));
+        mid[ch].coefficients  = new juce::dsp::IIR::Coefficients<float> (Make::makePeakFilter (sr, 1200.0f, 1.0f, 1.0f));
+        high[ch].coefficients = new juce::dsp::IIR::Coefficients<float> (Make::makeHighShelf (sr, 6000.0f, 0.707f, 1.0f));
+    }
     reset();
 }
 
@@ -471,10 +480,16 @@ void EqFx::process (juce::AudioBuffer<float>& buffer, const Params& p)
         || differs (p.midHz, last.midHz) || differs (p.midQ, last.midQ) || differs (p.highGainDb, last.highGainDb) || differs (p.highHz, last.highHz))
     {
         const float nyq = (float) sr * 0.45f;
-        auto lowC  = juce::dsp::IIR::Coefficients<float>::makeLowShelf  (sr, juce::jlimit (20.0f, nyq, p.lowHz),  0.707f, juce::Decibels::decibelsToGain (p.lowGainDb));
-        auto midC  = juce::dsp::IIR::Coefficients<float>::makePeakFilter (sr, juce::jlimit (20.0f, nyq, p.midHz),  juce::jlimit (0.1f, 10.0f, p.midQ), juce::Decibels::decibelsToGain (p.midGainDb));
-        auto highC = juce::dsp::IIR::Coefficients<float>::makeHighShelf (sr, juce::jlimit (20.0f, nyq, p.highHz), 0.707f, juce::Decibels::decibelsToGain (p.highGainDb));
-        for (int ch = 0; ch < 2; ++ch) { low[ch].coefficients = lowC; mid[ch].coefficients = midC; high[ch].coefficients = highC; }
+        // written into the coefficients each filter already has (see prepare): no allocation here
+        using Make = juce::dsp::IIR::ArrayCoefficients<float>;
+        const auto lowC  = Make::makeLowShelf  (sr, juce::jlimit (20.0f, nyq, p.lowHz),  0.707f, juce::Decibels::decibelsToGain (p.lowGainDb));
+        const auto midC  = Make::makePeakFilter (sr, juce::jlimit (20.0f, nyq, p.midHz),  juce::jlimit (0.1f, 10.0f, p.midQ), juce::Decibels::decibelsToGain (p.midGainDb));
+        const auto highC = Make::makeHighShelf (sr, juce::jlimit (20.0f, nyq, p.highHz), 0.707f, juce::Decibels::decibelsToGain (p.highGainDb));
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            if (low[ch].coefficients == nullptr || mid[ch].coefficients == nullptr || high[ch].coefficients == nullptr) return;   // not prepared
+            *low[ch].coefficients = lowC; *mid[ch].coefficients = midC; *high[ch].coefficients = highC;
+        }
         last = p;
         if (! primed) reset();
         primed = true;

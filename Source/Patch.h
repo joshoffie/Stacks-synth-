@@ -50,6 +50,10 @@ struct Patch
     juce::String toJson() const;
     static std::optional<Patch> fromVar (const juce::var&, const Patch* base = nullptr);
     static std::optional<Patch> fromJson (const juce::String&, const Patch* base = nullptr);
+    // A file in the library is a sound only when it says so: a "params" object, or parameter ids of
+    // its own. Other JSON that happens to sit there (the theme, a skin's manifest) reads as a default
+    // patch through fromVar, so whatever opens or rewrites library files asks this first.
+    static bool looksLikePatch (const juce::var&);
 
     // Read the live parameter values / push this patch into the processor.
     // Both are message-thread operations.

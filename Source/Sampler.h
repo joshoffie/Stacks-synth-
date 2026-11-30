@@ -20,9 +20,10 @@ struct SampleData
     int length() const noexcept { return audio.getNumSamples(); }
 };
 
-// Owns the loaded samples. The active one is handed to voices by pointer; old
-// ones stay alive for the processor's lifetime (a handful of files at most), so
-// no voice ever reads freed memory.
+// Owns the loaded samples. The active one is handed to voices by pointer. A
+// replaced one is kept for a few seconds and then freed (retireOld), which is
+// safe because a sounding voice checks on every block that the file it started
+// on is still the active one, and moves to the new one (or stops) if not.
 class SampleBank
 {
 public:
@@ -67,6 +68,7 @@ public:
     void start (const SampleData*, double hostSampleRate, int midiNote) noexcept;
     void stop() noexcept                    { sample = nullptr; }
     bool isActive() const noexcept          { return sample != nullptr; }
+    const SampleData* playing() const noexcept { return sample; }   // the file this note started on
     int startedNote() const noexcept        { return note; }
 
     // noteOffsetSemitones: glide, bend and pitch modulation relative to the started note.

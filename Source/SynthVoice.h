@@ -43,7 +43,7 @@ struct VoiceContext
     int randomSeed = 0;                        // 0: every voice rolls its own dice (the plug-in); otherwise repeatable renders (the offline tools)
     std::atomic<int> displayVoice { -1 };      // the newest voice publishes its values
     double bpm = 120.0;
-    float lfoRateHz[kNumLfos] {};             // effective rate (sync applied) for free-running LFOs
+    float lfoRateHz[kNumLfos] {};             // each LFO's effective rate (tempo sync and connections to its Rate applied), for free-running and per-note LFOs alike
     float lfoBlockPhase[kNumLfos] {};         // free-running phase at the start of this block
     float lfoGlobalValue[kNumLfos] {};        // free-running value at block start (used for Random shape)
     float lifeShapeAmt = 0.0f;                // Life: how far every table is blended toward where it has drifted this block (0 = the table exactly)

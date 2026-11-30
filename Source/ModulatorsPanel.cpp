@@ -77,11 +77,18 @@ void LfoDisplay::mouseDown (const juce::MouseEvent& e)
     if (e.mods.isPopupMenu())
     {
         juce::PopupMenu menu;
-        menu.addItem ("Reset to the selected shape", [this] { processor.setLfoPoints (lfo, {}); });
-        menu.showMenuAsync (juce::PopupMenu::Options());
+        juce::Component::SafePointer<LfoDisplay> safe (this);   // the display is rebuilt with its tab, and the menu can outlive it
+        menu.addItem ("Reset to the selected shape", [safe]
+        {
+            if (safe == nullptr) return;
+            safe->processor.pushUndoSnapshot();
+            safe->processor.setLfoPoints (safe->lfo, {});
+        });
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
         return;
     }
 
+    processor.pushUndoSnapshot();   // one undo step for the whole stroke
     beginEditing();
     const auto pos = e.position;
     dragIndex = hitPoint (pos);
@@ -250,6 +257,7 @@ void StepEditor::mouseUp (const juce::MouseEvent&)
 {
     if (dirty)
     {
+        processor.pushUndoSnapshot();   // the lane as it was before this stroke
         processor.setSequence (steps);
         dirty = false;
     }
@@ -447,6 +455,11 @@ void ModulatorsPanel::showTab (int tab)
         content.push_back (std::move (kn));
     }
 
+    tabButtons[TabSources].source = sourcePicker.getSelectedId();   // dragging the MORE tab connects the source it shows (it always connected Velocity)
+    for (auto& c : content)
+        if (auto* knob = dynamic_cast<ParamKnob*> (c.get()))
+            wireKnob (*knob);
+
     refreshConnections();
     refreshEnabled();
     resized();
@@ -456,18 +469,57 @@ void ModulatorsPanel::addVirtualTargetMenu()
 {
     juce::PopupMenu menu;
     const int source = currentSource();
-    menu.addItem ("Pitch (vibrato, pitch drops)", [this, source] { processor.addModulation (source, TargetPitch, 0.05f); });
-    menu.addItem ("Pitch B (osc B only)",         [this, source] { processor.addModulation (source, TargetPitchB, 0.1f); });
-    menu.addItem ("Amp (tremolo, velocity)",       [this, source] { processor.addModulation (source, TargetAmp, 0.5f); });
-    menu.addItem ("Pan",                           [this, source] { processor.addModulation (source, TargetPan, 0.5f); });
+    juce::Component::SafePointer<ModulatorsPanel> safe (this);   // the menu can outlive the panel (a window closed with it open)
+    auto connect = [safe, source] (int target, float amount) { return [safe, source, target, amount] { if (safe != nullptr) safe->processor.addModulation (source, target, amount); }; };
+    menu.addItem ("Pitch (vibrato, pitch drops)", connect (TargetPitch, 0.05f));
+    menu.addItem ("Pitch B (osc B only)",         connect (TargetPitchB, 0.1f));
+    menu.addItem ("Amp (tremolo, velocity)",       connect (TargetAmp, 0.5f));
+    menu.addItem ("Pan",                           connect (TargetPan, 0.5f));
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (virtualButton));
+}
+
+// The knobs in here are knobs like any other: a modulator's tab dropped on one connects it, and its
+// rings show and edit what moves it. (They used to light up for a drop and then ignore it.)
+void ModulatorsPanel::wireKnob (ParamKnob& knob)
+{
+    knob.onModulatorDropped = [this] (int source, int paramIndex) { processor.addModulation (source, modTargetForParam (paramIndex)); };
+    knob.onRingDrag = [this] (int slot, float amount) { processor.setModulationAmount (slot, amount); };
+    knob.onRemoveModulation = [this] (int slot) { processor.clearModulation (slot); };
+    knob.onShowSource = [safe = juce::Component::SafePointer<ModulatorsPanel> (this)] (int source)
+    {
+        // later, not now: showing another tab rebuilds the very knob that asked
+        juce::MessageManager::callAsync ([safe, source] { if (safe != nullptr) safe->showSource (source); });
+    };
 }
 
 void ModulatorsPanel::refreshConnections()
 {
-    rows.clear();
     const int source = currentSource();
+
+    // The rings on this tab's own knobs.
+    for (auto& c : content)
+        if (auto* knob = dynamic_cast<ParamKnob*> (c.get()))
+        {
+            std::vector<KnobModulation> mods;
+            for (const auto& m : processor.modulationsOnParam (knob->parameterIndex()))
+                mods.push_back ({ m.slot, m.source, m.amount });
+            knob->setModulations (std::move (mods));
+        }
+
+    // The rows are rebuilt only when the connections themselves have changed. This runs on every
+    // update of the lab and on every move of a depth, and rebuilding each time destroyed the depth
+    // slider under the mouse: it jumped to the click and then stopped following, with the host left
+    // in an open automation gesture.
+    std::vector<std::pair<int, int>> wanted;
     for (int slot : processor.modulationsFor (source))
+        wanted.emplace_back (slot, (int) processor.apvts.getRawParameterValue (paramId (modDestParam (slot)))->load());
+    const bool sameRows = source == rowsSource && wanted == rowsShown;
+    rowsSource = source;
+    rowsShown = wanted;
+
+    if (! sameRows)
+        rows.clear();
+    for (int slot : sameRows ? std::vector<int>() : processor.modulationsFor (source))
     {
         auto row = std::make_unique<Row>();
         const int target = (int) processor.apvts.getRawParameterValue (paramId (modDestParam (slot)))->load();

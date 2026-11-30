@@ -77,6 +77,7 @@ public:
     void setAccent (juce::Colour);
     void setLarge (bool);                              // bigger caption for the simple screen's dials
     void setCaption (const juce::String&);             // a plainer name than the parameter's own ("Reverb" for "Reverb Mix")
+    void setTip (const juce::String&);                 // a plainer tooltip than the parameter's own description
     void setModulations (std::vector<KnobModulation>); // repaints the rings
     void setLiveValue (float realValue);               // where the modulation has the knob right now
     void clearLiveValue();
@@ -88,6 +89,8 @@ public:
     int parameterIndex() const { return paramIndex; }
     float liveShown() const noexcept { return liveNorm; }   // where the live marker is drawn, 0..1 of the knob's travel; -1 = none (for checks)
     void showMenu() { showModulationMenu(); }          // the right-click menu (tools)
+    void typeValue();                                  // "Type a value...": a small window to type an exact value into
+    void setValueAsGesture (double realValue);         // set the parameter as one change the host and undo see whole
 
     void resized() override;
     void paint (juce::Graphics&) override;
@@ -212,6 +215,7 @@ public:
     bool handlesKey (const juce::KeyPress&) const;   // a note key or Z / X
     bool noteKeyPressed (const juce::KeyPress&);     // true when it was Z / X (the notes themselves go through keyStateChanged)
     void shiftOctave (int delta);
+    void releaseHeld();                              // lets go of every note the computer keys and the mouse are holding
     static constexpr const char* kKeyLetters = "awsedftgyhujkolp;";
     int baseOctave = 4;                              // where the computer keys start (JUCE keeps its own copy, without a getter)
     static void paintWhiteKey (juce::Graphics&, juce::Rectangle<float>, bool down, bool over);   // one key, no label

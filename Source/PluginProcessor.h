@@ -46,6 +46,7 @@ struct LabState
     std::map<int, float> writtenValues;         // parameter index -> value the engine just wrote, so knobs can move to it
     std::array<WaveSpec, kNumOscs> writtenWaves; // the designed tables as they arrive, so the wave displays can draw them
     float lastVariation = 0.5f;                 // the Variation the batch in progress was asked for (the tuning rig logs it)
+    int treeSerial = 0;                         // bumps whenever the family tree is replaced by another one (a new sound, a loaded one, Start over): places in the old tree mean nothing in the new
 };
 
 enum class EngineKind { Random, Ollama, Builtin };
@@ -175,6 +176,8 @@ public:
     // Library: your saved patches, in your folders. The heart saves a sound
     // into the open folder (if it isn't saved yet) and marks it a favourite.
     static juce::File libraryRoot();
+    static juce::String fileNameFor (const juce::String& name);   // a sound's or folder's name as a file name that stays inside its folder
+    static bool holdsNoSounds (const juce::File& folderOrFile);   // the library's sample, ratings and skin folders, and the theme file: never listed, opened or rewritten as sounds
     static juce::File historyRoot();                       // auto-saved generations, outside the library
     juce::File libraryFolder() const                       { return currentFolder; }
     void setLibraryFolder (const juce::File&);
@@ -440,6 +443,8 @@ private:
     std::shared_ptr<LlamaBackend> builtInBackend;          // kept across engine rebuilds so the model stays loaded
     std::shared_ptr<LlmBackend> activeBackend;             // whichever model the engine uses right now
     std::optional<GenerationRequest> pendingRequest;       // runs once a missing model has downloaded
+    void dropPendingTweak();                               // a tweak still with the model was for the sound before this one
+    void matchAuditionedToLoaded();                        // after undo and redo: which block, if any, is the sound now loaded
     bool calm = false;
     bool mpe = false;
     bool previewClicks = true;
@@ -469,6 +474,7 @@ private:
     juce::uint8 keyVelocity[128] {};
     std::array<std::atomic<juce::uint16>, 128> keysShown {};
     bool arpWasOn = false;
+    bool fxRan[kNumFx] {};                                 // which effects ran in the last block: one coming back after being skipped starts empty
     std::unique_ptr<ModelDownloader> downloader;
     int lastDownloadPercent = -1;
     LabState labState;

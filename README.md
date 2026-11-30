@@ -61,7 +61,10 @@ took the place of the old Home screen and of the page of macro knobs:
 - *Left, My sounds:* the sounds the player kept, there as soon as the screen
   opens, newest first (and the starter sounds on a second tab). One click plays
   one. **Keep this sound** puts the playing sound in the list, as a file in the
-  library's `My Sounds` folder; an unchanged sound is not kept twice.
+  library's `My Sounds` folder; an unchanged sound is not kept twice (a Freeze,
+  a drawn LFO shape, the step lane and a new sample count as changes, like a
+  knob). The list follows the folder by itself, and holds the 500 sounds
+  changed most recently.
 - *Middle, how a sound is made, as three numbered steps down a line:* **1**
   pick a kind (Pad, Keys, Bass, Lead, Pluck, Bell, Texture); **2** five new
   sounds grow as the family tree, click a block to hear it; **3** **Grow five
@@ -96,7 +99,10 @@ and its knob sits beside what it is wired to.
    Mix (sub, noise, FM B→A). Wide rows wrap onto two lines.
 2. **SAMPLE** — a sample oscillator: click the display to load a file (wav,
    aiff, flac, mp3; copied into `~/Music/Cuttlefish Patches/Samples` and saved
-   with the patch). **Pitched** plays it at the note (root C3, loop or once,
+   with the patch; a different file that has the same name as one already
+   there goes in beside it as `name(2)`, so sounds saved earlier keep the audio
+   they were made with; the same goes for imported wavetables). **Pitched**
+   plays it at the note (root C3, loop or once,
    from **Start**); **Granular** sows short Hann-windowed grains around Start
    with Grain Size, Grain Rate, Spray, random pitch and stereo spread. Start is
    a modulation target, so an LFO scans the file. The AI never touches it.
@@ -140,11 +146,22 @@ with nothing under the mouse it describes the current screen. Every control
 also has a tooltip.
 
 Undo and redo (the arrows in the header, Cmd+Z and Shift+Cmd+Z) step through
-whole sounds: every load, leaf drag and knob gesture leaves a snapshot.
+whole sounds: every load, leaf drag and knob gesture leaves a snapshot, and so
+does a stroke in an LFO display or in the step lane, a Freeze, and an imported
+sample or wavetable. After an undo the block marked as playing in the tree is
+the one whose sound is loaded again.
+
+Right-click any knob for what modulates it, whether Life may move it, **Type
+a value...** (in the units a person types: `1.2k`, `300ms`, `0,5`, `50%`) and
+**Reset**.
 
 Every generated patch (random or AI) passes a tuning guard: oscillator A only at
-octaves, an audible oscillator B only at octaves, fine detune and pitch
-modulation capped, so nothing comes out of key with what you play.
+octaves, an audible oscillator B only at octaves, an audible oscillator C at
+octaves or fifths, fine detune and pitch modulation capped, so nothing comes
+out of key with what you play. A sound grown from another keeps its parent's
+filter design, but the filter rules that every new sound gets
+(`guardFilters`) are applied to it when its parent passes them: a child does
+not arrive by accident at a filter that leaves nothing to hear.
 
 ## Modulators
 
@@ -156,8 +173,11 @@ Note (retrigger) mode. To route a modulator: press **Assign >**, then click any
 knob - including effect knobs. The knob shows a ring in the modulator's color;
 the modulator's tab lists its targets with depth sliders and an × to remove.
 "Pitch / Amp / Pan" adds the targets that aren't knobs. You can also drag a
-modulator's tab straight onto a knob, and drag a knob's ring up or down to
-change that connection's depth.
+modulator's tab straight onto a knob (the knobs inside the MODULATORS row
+included: an LFO's Rate, the Mod Env's times; the MORE tab connects the source
+it is showing), and drag a knob's ring up or down to change that connection's
+depth. A connection to an LFO's Rate speeds it up or slows it down in Free and
+in Note mode alike.
 
 **Audition previews.** Clicking a patch anywhere (a library row, a leaf, a
 card, the seed) plays a short phrase that suits it: a low note for a bass, a
@@ -442,10 +462,23 @@ streams canned JSON in awkward chunks.
 cmake --build build.nosync --target StacksTests && ./build.nosync/StacksTests_artefacts/Release/StacksTests
 ```
 
+What needs a whole processor or the real window is checked by `StacksUiKit`
+(`--simple-check`, `--marker-check`, `--keys-check`, `--freeze-check`,
+`--taste-check`, `--rename-check`, and `--audit-check`: saved states from
+every numbering of the modulation targets, undo steps, the library's guard
+against files that are not sounds, imports that share a name, the lab's
+bookkeeping). Each of them makes a library of its own, so run it with
+`CFFIXED_USER_HOME` set to a fresh empty folder, never against your own.
+The order of the modulation targets is a file format (a host's saved state
+stores each connection's target by number): `StacksTests` pins it, and a new
+parameter must not be given a place in the middle of that list.
+
 ## Theme file
 
 Drop a `theme.json` into `~/Music/Cuttlefish Patches` and restart to recolour the
-UI. Any subset of these keys, hex `rrggbb` or `aarrggbb`:
+UI. (The library's lists show sounds only: the theme, a skin's manifest and any
+other JSON that is not a sound are neither listed nor rewritten.) Any subset of
+these keys, hex `rrggbb` or `aarrggbb`:
 
 ```json
 { "background": "15161a", "panel": "1f2128", "card": "272a33", "accent": "ffb24a",

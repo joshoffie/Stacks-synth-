@@ -91,6 +91,30 @@ namespace
         return adj + " " + noun;
     }
 
+    // A keyword counts when it starts a word of the hint and the rest of that word is a plain ending
+    // ("strings", "darker", "plucky", "metallic", "keyboard"). Found in the middle of another word it
+    // does not: "slower" is not "lower", "something" is not "thin", "subtle" is not a sub, "organic"
+    // is not an organ and "unstable" is not a stab.
+    bool hintHas (const juce::String& hintLower, const char* keyword)
+    {
+        static const char* const endings[] = { "", "s", "es", "y", "ey", "ed", "d", "er", "r", "ier", "ing", "ly", "ish", "like", "line",
+                                               "ty", "ter", "ner", "lic", "th", "ion", "board", "icato", "inet", "by", "phonic" };
+        const juce::String word (keyword);
+        for (int at = hintLower.indexOf (word); at >= 0; at = hintLower.indexOf (at + 1, word))
+        {
+            if (at > 0 && juce::CharacterFunctions::isLetterOrDigit (hintLower[at - 1]))
+                continue;
+            int end = at + word.length();
+            while (end < hintLower.length() && juce::CharacterFunctions::isLetterOrDigit (hintLower[end]))
+                ++end;
+            const auto rest = hintLower.substring (at + word.length(), end);
+            for (const auto* ending : endings)
+                if (rest == ending)
+                    return true;
+        }
+        return false;
+    }
+
     int archetypeFromHint (const juce::String& hintLower)
     {
         struct Key { const char* word; int archetype; };
@@ -103,7 +127,7 @@ namespace
                                     { "texture", Texture }, { "noise", Texture }, { "glitch", Texture }, { "grain", Texture },
                                     { "drone", Drone }, { "ambient", Drone } };
         for (const auto& k : keys)
-            if (hintLower.contains (k.word))
+            if (hintHas (hintLower, k.word))
                 return k.archetype;
         return -1;
     }
@@ -421,7 +445,8 @@ namespace
         {
             const auto& s = specs[(size_t) i];
             if (std::strcmp (s.id, "master_gain") == 0 || std::strcmp (s.id, "life") == 0 || std::strcmp (s.id, "life_speed") == 0 || std::strcmp (s.group, "MACROS") == 0 || std::strcmp (s.group, "ARP") == 0
-                || std::strcmp (s.group, "SAMPLE") == 0 || std::strcmp (s.group, "GRAIN") == 0 || std::strcmp (s.group, "FXROUTE") == 0)   // the player picks the sample and the chain
+                || std::strcmp (s.group, "SAMPLE") == 0 || std::strcmp (s.group, "GRAIN") == 0 || std::strcmp (s.group, "FXROUTE") == 0   // the player picks the sample and the chain,
+                || std::strcmp (s.id, "bend_range") == 0 || std::strcmp (s.group, "SEQ") == 0)                                         // how far the wheel bends, and the lane they drew
                 continue;
 
             if (s.kind == ParamKind::Choice)
@@ -578,37 +603,37 @@ namespace
 
         auto scaleCutoff = [&] (float f) { p.set (P::filter_cutoff, p.get (P::filter_cutoff) * f); };
 
-        if (hintLower.contains ("dark") || hintLower.contains ("warm") || hintLower.contains ("muffled")) scaleCutoff (0.5f);
-        if (hintLower.contains ("bright") || hintLower.contains ("sharp") || hintLower.contains ("crisp"))  scaleCutoff (2.0f);
-        if (hintLower.contains ("slow") || hintLower.contains ("swell"))
+        if (hintHas (hintLower, "dark") || hintHas (hintLower, "warm") || hintHas (hintLower, "muffled")) scaleCutoff (0.5f);
+        if (hintHas (hintLower, "bright") || hintHas (hintLower, "sharp") || hintHas (hintLower, "crisp"))  scaleCutoff (2.0f);
+        if (hintHas (hintLower, "slow") || hintHas (hintLower, "swell"))
         {
             p.set (P::aenv_attack, juce::jmax (p.get (P::aenv_attack), rng.uni (0.5f, 2.0f)));
             p.set (P::aenv_release, juce::jmax (p.get (P::aenv_release), rng.uni (1.0f, 3.0f)));
         }
-        if (hintLower.contains ("fast") || hintLower.contains ("snappy") || hintLower.contains ("short") || hintLower.contains ("tight"))
+        if (hintHas (hintLower, "fast") || hintHas (hintLower, "snappy") || hintHas (hintLower, "short") || hintHas (hintLower, "tight"))
         {
             p.set (P::aenv_attack, 0.002f);
             p.set (P::aenv_decay, juce::jmin (p.get (P::aenv_decay), rng.uni (0.1f, 0.4f)));
             p.set (P::aenv_release, juce::jmin (p.get (P::aenv_release), rng.uni (0.05f, 0.3f)));
         }
-        if (hintLower.contains ("wet") || hintLower.contains ("space") || hintLower.contains ("reverb") || hintLower.contains ("ambient"))
+        if (hintHas (hintLower, "wet") || hintHas (hintLower, "space") || hintHas (hintLower, "reverb") || hintHas (hintLower, "ambient"))
         {
             p.set (P::reverb_mix, juce::jmax (p.get (P::reverb_mix), rng.uni (0.4f, 0.7f)));
             p.set (P::reverb_size, juce::jmax (p.get (P::reverb_size), 0.7f));
         }
-        if (hintLower.contains ("dry"))
+        if (hintHas (hintLower, "dry"))
         {
             p.set (P::reverb_mix, 0.0f); p.set (P::delay_mix, 0.0f); p.set (P::chorus_mix, 0.0f);
         }
-        if (hintLower.contains ("wide") || hintLower.contains ("thick") || hintLower.contains ("huge"))
+        if (hintHas (hintLower, "wide") || hintHas (hintLower, "thick") || hintHas (hintLower, "huge"))
         {
             p.set (P::unison_voices, 4.0f);
             p.set (P::unison_spread, 1.0f);
             p.set (P::unison_detune, juce::jmax (p.get (P::unison_detune), 12.0f));
         }
-        if (hintLower.contains ("mono") || hintLower.contains ("thin") || hintLower.contains ("simple"))
+        if (hintHas (hintLower, "mono") || hintHas (hintLower, "thin") || hintHas (hintLower, "simple"))
             p.set (P::unison_voices, 1.0f);
-        if (hintLower.contains ("movement") || hintLower.contains ("motion") || hintLower.contains ("evolving") || hintLower.contains ("wobble"))
+        if (hintHas (hintLower, "movement") || hintHas (hintLower, "motion") || hintHas (hintLower, "evolving") || hintHas (hintLower, "wobble"))
         {
             if (! hasLfoMod (p))
                 setLfo (p, 1, rng.pick ({ targetOf (P::oscA_morph), targetOf (P::filter_cutoff), targetOf (P::oscB_morph) }), rng.logUni (0.1f, 1.0f), rng.uni (0.3f, 0.7f), rng.pick ({ 0, 1 }));
@@ -620,16 +645,18 @@ namespace
                         p.set (modAmountParam (i), juce::jmax (p.get (modAmountParam (i)), rng.uni (0.3f, 0.7f)));
                 }
         }
-        if (hintLower.contains ("metal") || hintLower.contains ("fm") || hintLower.contains ("glassy"))
+        if (hintHas (hintLower, "metal") || hintHas (hintLower, "fm") || hintHas (hintLower, "glassy"))
             p.set (P::fm_amount, juce::jmax (p.get (P::fm_amount), rng.uni (0.3f, 0.6f)));
-        if (hintLower.contains ("dirty") || hintLower.contains ("grit") || hintLower.contains ("distort"))
+        if (hintHas (hintLower, "dirty") || hintHas (hintLower, "grit") || hintHas (hintLower, "distort"))
             p.set (P::filter_drive, juce::jmax (p.get (P::filter_drive), rng.uni (3.0f, 7.0f)));
-        if (hintLower.contains ("octave down") || hintLower.contains ("lower") || hintLower.contains ("deeper"))
+        if (hintHas (hintLower, "octave down") || hintHas (hintLower, "lower") || hintHas (hintLower, "deeper"))
             p.set (P::oscA_coarse, p.get (P::oscA_coarse) - 12.0f);
-        if (hintLower.contains ("octave up") || hintLower.contains ("higher"))
+        if (hintHas (hintLower, "octave up") || hintHas (hintLower, "higher"))
             p.set (P::oscA_coarse, p.get (P::oscA_coarse) + 12.0f);
     }
 } // namespace
+
+bool hintHasKeyword (const juce::String& hintLowerCase, const char* keyword) { return hintHas (hintLowerCase, keyword); }
 
 int countAudibleDifferences (const Patch& a, const Patch& b)
 {
@@ -786,6 +813,7 @@ std::vector<Patch> RandomPatchGenerator::generate (const GenerationRequest& req,
 
     std::vector<Patch> out;
     out.reserve ((size_t) req.count);
+    const int firstKind = rng.r.nextInt (NumArchetypes);   // where this batch's walk through the kinds starts
 
     for (int i = 0; i < req.count; ++i)
     {
@@ -795,7 +823,7 @@ std::vector<Patch> RandomPatchGenerator::generate (const GenerationRequest& req,
         {
             // Fresh: cycle through the archetypes so a batch has range, unless
             // the hint asks for a specific kind of sound.
-            archetype = hintArchetype >= 0 ? hintArchetype : (i + rng.r.nextInt (NumArchetypes)) % NumArchetypes;
+            archetype = hintArchetype >= 0 ? hintArchetype : (firstKind + i) % NumArchetypes;
             p = randomPatch (archetype, rng);
             if (req.variation > 0.6f)
                 mutate (p, (req.variation - 0.6f) * 1.5f, rng);
@@ -819,6 +847,7 @@ std::vector<Patch> RandomPatchGenerator::generate (const GenerationRequest& req,
             p = crossover (req.parents, rng);
             // Scale 0..1 variation to a useful range: 0.5 should feel like a sibling.
             mutate (p, 0.15f + 0.85f * req.variation, rng);
+            guardGrownFilters (p, req.parents, (juce::int64) (ticks ^ salt) + (juce::int64) i * 389);
             p.name = childName (req.parents[(size_t) rng.r.nextInt ((int) req.parents.size())].name, rng);
         }
 
@@ -826,7 +855,8 @@ std::vector<Patch> RandomPatchGenerator::generate (const GenerationRequest& req,
             designWave (p, req, *bank, archetype, rng);
         applyHint (p, hintLower, rng);
         if (req.parents.empty())
-            enrichPatch (p, (juce::int64) (ticks ^ salt) + (juce::int64) i * 131);   // a sketch becomes a finished sound
+            // (seeds a small step apart all fall the same way on the first decision: juce::Random's first draw is nearly linear in the seed)
+            enrichPatch (p, (juce::int64) ((ticks ^ salt) + (juce::uint64) (i + 1) * 0xD1B54A32D192ED03ULL));   // a sketch becomes a finished sound
         if (! req.taste.isEmpty())
         {
             steerAwayFromAvoided (p, req.taste, (juce::int64) (ticks ^ salt) + (juce::int64) i * 977);   // the player's trash traits
@@ -1500,6 +1530,22 @@ void guardFilters (Patch& p, juce::int64 seed)
         }
     }
 
+}
+
+// A grown sound keeps its parents' filter design, whatever that is. What it may not do is arrive at
+// one of the states the guard exists to prevent (a struck sound through a moving high-pass, a
+// low-pass closed below the note) when no parent was in one: the mutation and the idea moves that
+// push a child away from its parent land there now and then, and nothing looked afterwards.
+void guardGrownFilters (Patch& child, const std::vector<Patch>& parents, juce::int64 seed)
+{
+    for (const auto& parent : parents)
+    {
+        Patch guarded = parent;
+        guardFilters (guarded, seed);
+        if (! guarded.sameValuesAs (parent))
+            return;   // a parent is built that way: its child may be too
+    }
+    guardFilters (child, seed);
 }
 
 void enrichPatch (Patch& p, juce::int64 seed)

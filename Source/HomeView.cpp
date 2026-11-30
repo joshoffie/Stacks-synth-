@@ -52,11 +52,9 @@ namespace
     }
 
     // The parts of the library that hold something other than sounds.
-    bool holdsNoSounds (const juce::File& folderOrFile, const juce::File& root)
+    bool holdsNoSounds (const juce::File& folderOrFile, const juce::File&)
     {
-        for (const char* name : { "Samples", "Taste", "skin" })
-            if (folderOrFile == root.getChildFile (name) || folderOrFile.isAChildOf (root.getChildFile (name))) return true;
-        return folderOrFile.getFileName() == "theme.json" || folderOrFile.getFileName() == "skin.json";
+        return StacksAudioProcessor::holdsNoSounds (folderOrFile);   // one rule for every list of sounds
     }
 
     void quiet (juce::Button& b)   // a click plays no part in where the computer keyboard's notes go
@@ -201,8 +199,9 @@ public:
     void mouseExit (const juce::MouseEvent&) override { if (hover != -1) { hover = -1; repaint(); } }
     void mouseUp (const juce::MouseEvent& e) override
     {
-        // a click, not the end of a scroll drag
-        if (e.mouseWasDraggedSinceMouseDown())
+        // A click, not the end of a drag. (By distance: JUCE also calls a press held for a third of a
+        // second "dragged", and a slow click on a sound did nothing.)
+        if (e.getDistanceFromDragStart() > 6)
             return;
         const int row = rowAt (e.getPosition());
         if (row >= 0) owner.pickListedSound (row);
@@ -298,6 +297,7 @@ HomeView::HomeView (StacksAudioProcessor& p)
         knob->setCaption (d.caption);
         knob->setTitle (d.caption);
         knob->setHelpText (d.tip);
+        knob->setTip (d.tip);   // what the pointer says with ? on (the parameter's own text talks about macros and wiring)
         addAndMakeVisible (*knob);
         dials.push_back (std::move (knob));
     }
@@ -363,9 +363,20 @@ void HomeView::pick (const juce::String& kind)
         return;
     category = kind;
     note.clear();
-    processor.startFreshTree();
-    processor.requestFromKind (kind);
+    processor.requestFromKind (kind);   // a new sound: its tree starts when the batch does
     refresh();
+}
+
+// The kind of sound a fresh batch is, as the lab has it: a batch can be started from the other screen,
+// or still be growing when this window is opened again, and then nothing was picked here. ("Pad ideas"
+// is how a batch asked for by kind is named.) While the engine is still downloading the lab does not
+// have it yet, and it is the tile just clicked.
+juce::String HomeView::shownKind() const
+{
+    if (processor.isDownloading() && category.isNotEmpty())
+        return category;
+    const auto& seed = processor.lab().seed.name;
+    return seed.endsWith (" ideas") ? seed.dropLastCharacters (6) : juce::String();
 }
 
 // Step 3: five more like the one playing (or one that takes something from each sound in the mix).
@@ -404,17 +415,38 @@ void HomeView::rescanSounds()
         for (const auto& f : root.findChildFiles (juce::File::findFiles, true, "*.json"))
             if (! f.isAChildOf (factory) && ! holdsNoSounds (f, root)) files.add (f);
 
+    // The list holds 500. For a bigger library those are the 500 changed most recently (they used to be
+    // whichever 500 the folder happened to list first, so a sound just kept could be missing).
+    struct Dated { juce::File file; juce::int64 modified; };
+    std::vector<Dated> dated;
+    dated.reserve ((size_t) files.size());
+    for (const auto& f : files)
+        dated.push_back ({ f, f.getLastModificationTime().toMilliseconds() });
+    if (dated.size() > 500)
+    {
+        std::partial_sort (dated.begin(), dated.begin() + 500, dated.end(), [] (const Dated& a, const Dated& b) { return a.modified > b.modified; });
+        dated.resize (500);
+    }
+
     struct Found { SoundList::Entry entry; juce::int64 modified; int kindOrder; };
     std::vector<Found> found;
-    for (const auto& f : files)
+    std::map<juce::String, std::pair<juce::int64, juce::String>> kindsNow;   // the files still there, for the next scan
+    for (const auto& d : dated)
     {
-        if (found.size() >= 500) break;
+        const auto& f = d.file;
         Found one;
         one.entry.file = f;
         one.entry.name = f.getFileNameWithoutExtension();
-        one.entry.kind = kindWrittenIn (f);
+        // The kind is read from the file once and again only when the file changes: a scan happens every
+        // few seconds while the screen is up, and opening every file each time is work for nothing.
+        const auto path = f.getFullPathName();
+        if (const auto known = kindOfFile.find (path); known != kindOfFile.end() && known->second.first == d.modified)
+            one.entry.kind = known->second.second;
+        else
+            one.entry.kind = kindWrittenIn (f);
+        kindsNow[path] = { d.modified, one.entry.kind };
         one.entry.colour = kindColour (one.entry.kind);
-        one.modified = f.getLastModificationTime().toMilliseconds();
+        one.modified = d.modified;
         one.kindOrder = 99;
         const auto kind = tasteKind (one.entry.kind);
         for (int k = 0; k < (int) std::size (kKinds); ++k)
@@ -426,6 +458,7 @@ void HomeView::rescanSounds()
     else
         std::sort (found.begin(), found.end(), [] (const Found& a, const Found& b) { return a.modified != b.modified ? a.modified > b.modified : a.entry.name.compareIgnoreCase (b.entry.name) < 0; });
 
+    kindOfFile = std::move (kindsNow);
     std::vector<SoundList::Entry> entries;
     for (auto& f : found) entries.push_back (std::move (f.entry));
     sounds->setEntries (std::move (entries), juce::jmax (10, soundsViewport.getMaximumVisibleWidth()));
@@ -451,7 +484,11 @@ void HomeView::pickListedSound (int row)
     const auto file = sounds->entries[(size_t) row].file;
     note.clear();
     if (! processor.loadLibraryPatch (file))
-        note = "Couldn't open \"" + file.getFileNameWithoutExtension() + "\": the file isn't a sound that can be read.";
+    {
+        note = "Couldn't open \"" + file.getFileNameWithoutExtension() + (file.existsAsFile() ? "\": the file isn't a sound that can be read."
+                                                                                              : "\": it isn't there any more.");
+        scanWanted = true;   // the list is behind the folder (a file removed or changed outside this window)
+    }
     refresh();
 }
 
@@ -475,6 +512,7 @@ void HomeView::keepThisSound()
         }
         kept = file.getFileNameWithoutExtension();
     }
+    if (note.startsWith ("Couldn't keep")) note.clear();   // it worked this time
     starters = false;
     keptName = kept;
     keptAtMs = juce::Time::getMillisecondCounter();
@@ -520,7 +558,7 @@ void HomeView::refresh()
     for (auto& t : tiles)
     {
         t->setEnabled (! busy);
-        const bool chosen = category == t->name && (busy || anything) && ! lab.seedIsPatch;
+        const bool chosen = shownKind() == t->name && (busy || anything) && ! lab.seedIsPatch;
         if (t->chosen != chosen) { t->chosen = chosen; t->repaint(); }
     }
     tree.setVisible (anything || busy);
@@ -574,8 +612,10 @@ void HomeView::timerCallback()
     }
     lifeSpeed.setAlpha (lifeOn ? 1.0f : 0.45f);   // it does nothing while Life is off, and says so; it can still be set
 
+    // The list follows the folder: at once when this window changed something, and every few seconds
+    // anyway, for a sound kept on another track or a file moved in Finder.
     const auto now = juce::Time::getMillisecondCounter();
-    if (scanWanted && ! lab.generating && now - lastScanMs > 500)
+    if (! lab.generating && isShowing() && ((scanWanted && now - lastScanMs > 500) || now - lastScanMs > 4000))
         rescanSounds();
     if (keptName.isNotEmpty())
     {
@@ -764,7 +804,9 @@ void HomeView::paint (juce::Graphics& g)
     juce::StringArray mixNames;
     for (const auto& ref : lab.currentParents) if (auto* p = processor.patchAt (ref.first, ref.second)) mixNames.add (p->name);
     const juce::String mixText = mixNames.size() > 1 ? mixNames.joinIntoString (" + ") : juce::String();
-    const juce::String growing = mixText.isNotEmpty() ? "Growing from " + mixText : lab.seedIsPatch ? "Growing from \"" + lab.seed.name + "\"" : "Growing " + category.toLowerCase() + " sounds";
+    const auto kind = shownKind();
+    const juce::String growing = mixText.isNotEmpty() ? "Growing from " + mixText : lab.seedIsPatch ? "Growing from \"" + lab.seed.name + "\""
+                               : "Growing " + (kind.isNotEmpty() ? kind.toLowerCase() + " " : juce::String()) + "sounds";
     const juce::String title2 = preparing ? juce::String ("Getting Cuttlefish ready") : lab.generating ? growing : anything ? juce::String ("Pick the one you like") : juce::String ("Your sounds grow here");
     const juce::String detail2 = preparing ? (lab.status.isNotEmpty() ? lab.status : juce::String ("Downloading the sound engine. This happens once."))
                                : lab.generating ? stageText

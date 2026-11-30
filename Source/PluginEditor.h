@@ -28,6 +28,8 @@ public:
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
     bool keyStateChanged (bool isKeyDown) override;   // the computer keyboard plays notes from anywhere in the window
+    void focusLost (FocusChangeType) override;                      // keys held when the window stops getting key events are let go:
+    void focusOfChildComponentChanged (FocusChangeType) override;   // their key-up would never arrive, and the note would hang
     std::unique_ptr<juce::ComponentTraverser> createKeyboardFocusTraverser() override;   // no automatic focus target
 
     // Paints every screen (home, each synth page, each modulator tab, each lab
@@ -73,6 +75,11 @@ private:
     std::unique_ptr<juce::Component> tuningBadge;   // the tuning rig's pill in the header, only when the rig is on
     juce::Rectangle<int> headerBounds;
     std::unique_ptr<juce::TooltipWindow> tooltips;   // only while the ? is on
+    void letGoOfKeys();                    // every note the computer keys or the mouse are holding on the on-screen keyboard
+    int heldRatingKey = 0;                 // the 1-5 key that is down: its auto-repeat is one rating, not a dozen
+    juce::uint32 heldRatingMs = 0;
+    struct Upkeep;                         // hands the keys back to the window after a click; keeps the undo arrows current
+    std::unique_ptr<Upkeep> upkeep;
 };
 
 } // namespace stacks

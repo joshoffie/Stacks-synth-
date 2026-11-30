@@ -20,7 +20,9 @@ public:
         name = file.getFileNameWithoutExtension();
         if (! isFolder)
         {
-            if (auto p = Patch::fromJson (file.loadFileAsString()))
+            const auto parsed = juce::JSON::parse (file.loadFileAsString());
+            isSound = Patch::looksLikePatch (parsed);
+            if (auto p = isSound ? Patch::fromVar (parsed) : std::optional<Patch>())
             {
                 if (p->name.isNotEmpty()) name = p->name;
                 description = p->description;
@@ -122,6 +124,7 @@ public:
 
     juce::File file;
     bool isFolder = false, favourite = false, loaded = false;
+    bool isSound = false;   // the file is a preset (other JSON in the library is not listed)
     juce::String name, description, category;
     juce::StringArray tags;
     juce::TextButton heartButton, menuButton;
@@ -197,7 +200,8 @@ void LibraryPanel::newFolder()
         auto* self = safe.getComponent();
         if (self != nullptr && result == 1)
         {
-            const auto name = juce::File::createLegalFileName (w->getTextEditorContents ("name").trim());
+            const auto typed = w->getTextEditorContents ("name").trim();
+            const auto name = typed.isEmpty() ? juce::String() : StacksAudioProcessor::fileNameFor (typed);
             if (name.isNotEmpty())
             {
                 const auto folder = self->processor.libraryFolder().getChildFile (name);
@@ -280,29 +284,28 @@ void LibraryPanel::editTags (const juce::File& file)
 
 void LibraryPanel::showMenuFor (const juce::File& file)
 {
+    // The menu can still be open when the window is closed (a host does not put it away): each item
+    // asks whether this panel is still there before it touches it.
+    juce::Component::SafePointer<LibraryPanel> safe (this);
     juce::PopupMenu menu;
-    menu.addItem ("Edit tags...", [this, file] { editTags (file); });
+    menu.addItem ("Edit tags...", [safe, file] { if (safe != nullptr) safe->editTags (file); });
     juce::PopupMenu moveTo;
     const auto root = StacksAudioProcessor::libraryRoot();
-    std::vector<juce::File> folders { root };
-    for (const auto& f : root.findChildFiles (juce::File::findDirectories, true))
-        if (f.getFileName() != "Samples" && ! f.isAChildOf (root.getChildFile ("Samples")))
-            folders.push_back (f);
-    for (const auto& folder : folders)
+    for (const auto& folder : processor.libraryFolders())   // every folder that holds sounds
     {
         if (folder == file.getParentDirectory()) continue;
         const auto label = folder == root ? juce::String ("(top level)") : folder.getRelativePathFrom (root);
-        moveTo.addItem (label, [this, file, folder]
+        moveTo.addItem (label, [safe, file, folder]
         {
             const auto target = folder.getNonexistentChildFile (file.getFileNameWithoutExtension(), ".json", false);
-            if (file.moveFileTo (target))
-                refresh();
+            if (file.moveFileTo (target) && safe != nullptr)
+                safe->refresh();
         });
     }
     menu.addSubMenu ("Move to", moveTo);
     menu.addSeparator();
-    menu.addItem ("Move to Trash", [this, file] { confirmDelete (file); });
-    menu.showMenuAsync (juce::PopupMenu::Options());
+    menu.addItem ("Move to Trash", [safe, file] { if (safe != nullptr) safe->confirmDelete (file); });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
 }
 
 void LibraryPanel::refresh()
@@ -312,10 +315,28 @@ void LibraryPanel::refresh()
     pathLabel.setText (folder == root ? juce::String ("Library") : folder.getRelativePathFrom (root).replaceCharacter ('/', '>'), juce::dontSendNotification);
     upButton.setEnabled (folder != root);
 
-    rows.clear();
     auto folders = folder.findChildFiles (juce::File::findDirectories, false);
-    folders.removeIf ([] (const juce::File& f) { return f.getFileName() == "Samples"; });   // audio files for the sample oscillator, not presets
+    folders.removeIf ([] (const juce::File& f) { return StacksAudioProcessor::holdsNoSounds (f); });   // samples, ratings, a skin: not presets
     folders.sort();
+    auto files = folder.findChildFiles (juce::File::findFiles, false, "*.json");
+    files.removeIf ([] (const juce::File& f) { return StacksAudioProcessor::holdsNoSounds (f); });     // the theme, a skin's manifest
+    files.sort();
+    const auto loadedPath = processor.currentPatchFile();
+
+    // The lab broadcasts several times a second while a batch grows (and on every drawn LFO point).
+    // Reading and parsing every preset again each time stalled the window, and a heart or "..." button
+    // destroyed between press and release never fired. The rows are rebuilt only when what they show
+    // has changed: the folder, a file in it, the loaded sound or a filter.
+    {
+        juce::String signature = folder.getFullPathName() + "\n" + loadedPath + "\n" + (showFavouritesOnly ? "fav" : "all") + "\n" + activeTag;
+        for (const auto& f : folders) signature << "\nd " << f.getFileName();
+        for (const auto& f : files)   signature << "\n" << f.getFileName() << " " << f.getLastModificationTime().toMilliseconds() << " " << f.getSize();
+        if (signature == shownSignature)
+            return;
+        shownSignature = signature;
+    }
+
+    rows.clear();
     for (const auto& f : folders)
     {
         auto row = std::make_unique<Row> (f, true);
@@ -323,9 +344,6 @@ void LibraryPanel::refresh()
         list.addAndMakeVisible (*row);
         rows.push_back (std::move (row));
     }
-    auto files = folder.findChildFiles (juce::File::findFiles, false, "*.json");
-    files.sort();
-    const auto loadedPath = processor.currentPatch().filePath;
 
     // Tag chips for this folder: the most common tags, click one to filter.
     std::map<juce::String, int> counts;
@@ -333,6 +351,8 @@ void LibraryPanel::refresh()
     for (const auto& f : files)
     {
         auto row = std::make_unique<Row> (f, false);
+        if (! row->isSound)
+            continue;   // JSON that is not a preset
         for (const auto& t : row->tags) ++counts[t];
         patchRows.push_back (std::move (row));
     }

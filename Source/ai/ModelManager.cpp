@@ -125,7 +125,7 @@ std::vector<ModelInfo> ModelManager::customModels()
     if (auto* arr = juce::JSON::parse (customModelsFile().loadFileAsString()).getArray())
         for (const auto& v : *arr)
         {
-            juce::File f (v.toString());
+            juce::File f (product::adoptPath (v.toString()));   // written down while the data folder had its former name
             ModelInfo m;
             m.id = "file:" + f.getFullPathName();
             m.label = f.getFileNameWithoutExtension().substring (0, 36);
@@ -193,8 +193,18 @@ bool ModelDownloader::start (const ModelInfo& m, juce::String& error)
 
     info = m;
     info.file.getParentDirectory().createDirectory();
-    partFile = info.file.getSiblingFile (info.file.getFileName() + ".part");
+
+    // Each download writes to a file of its own. Two copies fetching one model used to share one
+    // ".part": the second deleted the first's, and the first to finish moved the other's half-written
+    // file into place as the model. What a crashed download left behind is cleared here instead: a
+    // transfer that is still running touches its file all the time, so only idle ones go.
+    const auto stem = info.file.getFileName();
+    for (const auto& old : info.file.getParentDirectory().findChildFiles (juce::File::findFiles, false, stem + "*.part"))
+        if ((juce::Time::getCurrentTime() - old.getLastModificationTime()).inMinutes() > 15.0)
+            old.deleteFile();
+    partFile = info.file.getSiblingFile (stem + "." + juce::String::toHexString (juce::Random::getSystemRandom().nextInt()) + ".part");
     partFile.deleteFile();
+    expectedBytes = 0;
 
     task = juce::URL (info.url).downloadToFile (partFile, juce::URL::DownloadTaskOptions().withListener (this));
     if (task == nullptr)
@@ -216,6 +226,8 @@ void ModelDownloader::cancel()
 void ModelDownloader::progress (juce::URL::DownloadTask*, juce::int64 bytesDownloaded, juce::int64 totalLength)
 {
     const auto total = totalLength > 0 ? totalLength : info.bytes;
+    if (totalLength > 0)
+        expectedBytes = totalLength;   // what the server says the file is; the catalogue's sizes are only for the progress bar
     std::weak_ptr<bool> weak = alive;
     juce::MessageManager::callAsync ([this, weak, bytesDownloaded, total]
     {
@@ -235,16 +247,28 @@ void ModelDownloader::finished (juce::URL::DownloadTask*, bool success)
 
         juce::String error;
         bool ok = success;
-        if (ok && partFile.getSize() < 1024 * 1024)
+        const auto got = partFile.getSize();
+        const auto expected = expectedBytes.load();
+        if (ok && got < 1024 * 1024)
         {
             ok = false;
             error = "the download was empty";
         }
+        else if (ok && expected > 0 && got != expected)
+        {
+            ok = false;
+            error = "the download stopped early";
+        }
         if (ok)
         {
-            info.file.deleteFile();
-            ok = partFile.moveFileTo (info.file);
-            if (! ok) error = "could not move the file into place";
+            if (info.file.existsAsFile() && info.file.getSize() == got)
+                partFile.deleteFile();   // another open copy finished the same download first: that file stays
+            else
+            {
+                info.file.deleteFile();
+                ok = partFile.moveFileTo (info.file);
+                if (! ok) error = "could not move the file into place";
+            }
         }
         else
         {

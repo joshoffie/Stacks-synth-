@@ -532,7 +532,8 @@ static void testTasteProfile()
             o->setProperty ("key", key); o->setProperty ("patch", p.toVar());
             return juce::JSON::toString (juce::var (o), true) + "\n";
         };
-        dir.getChildFile ("Mac-2026-11-15.jsonl").replaceWithText (line (a, 0, "ka", true) + line (a, 1, "ka", false) + line (b, 2, "kb", true) + line (b, 5, "kb", true));
+        Patch c; c.category = "Pad"; c.set (P::filter_cutoff, 3333.0f);   // only ever shown by the first rig (verdict 0, no scale): that is not a rating of 1
+        dir.getChildFile ("Mac-2026-11-15.jsonl").replaceWithText (line (a, 0, "ka", true) + line (a, 1, "ka", false) + line (b, 2, "kb", true) + line (b, 5, "kb", true) + line (c, 0, "kc", false));
         const auto read = readRatingLogs (dir);
         CHECK ((int) read.size() == 2);
         int ka = -1, kb = -1;
@@ -879,6 +880,108 @@ static void testArpeggiator()
         CHECK (ons >= 3 && ons <= 5);                  // half of ~8 steps rest
         CHECK (velocities.size() == 2);                 // the full step and the mid step hit differently
         CHECK (arpChordNames().size() == 8);
+    }
+
+    // Gate sets how long each note lasts: at 1/8 and 120 bpm a step is 12000 samples, so 0.6 is 7200 of
+    // them and 0.25 is 3000. (It did nothing: every note ran to the next step.)
+    for (float gate : { 0.6f, 0.25f, 1.0f })
+    {
+        Arpeggiator gated;
+        gated.prepare (48000.0);
+        Arpeggiator::Params gp = p;
+        gp.gate = gate;
+        juce::MidiBuffer buf;
+        buf.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+        int onAt = -1, done = 0; std::vector<int> lengths;
+        for (int b = 0; b < 188; ++b)
+        {
+            gated.process (buf, 512, gp, 120.0, std::nullopt, false);
+            for (const auto meta : buf)
+            {
+                if (meta.getMessage().isNoteOff() && onAt >= 0) { lengths.push_back (done + meta.samplePosition - onAt); onAt = -1; }
+                if (meta.getMessage().isNoteOn()) onAt = done + meta.samplePosition;
+            }
+            buf.clear();
+            done += 512;
+        }
+        bool right = lengths.size() >= 6;
+        for (int length : lengths) right = right && std::abs (length - (int) std::lround (12000.0f * gate)) <= 1;
+        if (gate == 0.6f) std::printf ("  arp gate 0.6 at 1/8, 120 bpm: notes last %d samples of a 12000-sample step\n", lengths.empty() ? -1 : lengths[0]);
+        CHECK (right);
+    }
+
+    // Under a running host the arp follows the host's grid, whatever the block size: a step on the first
+    // sample of a block is played (the first one when playback starts on the beat), none is dropped or
+    // doubled, swing holds every other step back and the pattern goes on, and a loop starts on its step.
+    for (int blockSize : { 64, 512, 1000, 4096 })
+    {
+        Arpeggiator synced;
+        synced.prepare (48000.0);
+        Arpeggiator::Params sp = p;      // 1/8: 12000 samples a step, half a beat
+        juce::MidiBuffer buf;
+        buf.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+        std::vector<int> onsAt;
+        int done = 0;
+        while (done < 96000)             // four beats = eight steps
+        {
+            const int n = juce::jmin (blockSize, 96000 - done);
+            synced.process (buf, n, sp, 120.0, (double) done / 24000.0, true);   // 24000 samples a beat
+            for (const auto meta : buf) if (meta.getMessage().isNoteOn()) onsAt.push_back (done + meta.samplePosition);
+            buf.clear();
+            done += n;
+        }
+        bool onGrid = onsAt.size() == 8;
+        for (size_t k = 0; k < onsAt.size(); ++k) onGrid = onGrid && std::abs (onsAt[k] - (int) k * 12000) <= 1;
+        if (! onGrid) { std::printf ("  arp, blocks of %d under a running host: %d notes at", blockSize, (int) onsAt.size()); for (int at : onsAt) std::printf (" %d", at); std::printf ("\n"); }
+        CHECK (onGrid);
+        // the host loops back to the start: the first step of the loop is there
+        synced.process (buf, juce::jmin (blockSize, 512), sp, 120.0, 0.0, true);
+        bool atLoopStart = false;
+        for (const auto meta : buf) atLoopStart = atLoopStart || (meta.getMessage().isNoteOn() && meta.samplePosition == 0);
+        CHECK (atLoopStart);
+    }
+    {
+        Arpeggiator swung;
+        swung.prepare (48000.0);
+        Arpeggiator::Params sp = p;
+        sp.rate = 3;                     // 1/16: 6000 samples a step
+        sp.swing = 0.2f;                 // every other step 600 samples late: longer than a 512-sample block
+        juce::MidiBuffer buf;
+        buf.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+        std::vector<int> onsAt;
+        for (int done = 0; done < 96000; done += 512)
+        {
+            const int n = juce::jmin (512, 96000 - done);
+            swung.process (buf, n, sp, 120.0, (double) done / 24000.0, true);
+            for (const auto meta : buf) if (meta.getMessage().isNoteOn()) onsAt.push_back (done + meta.samplePosition);
+            buf.clear();
+        }
+        bool swings = onsAt.size() == 16;
+        for (size_t k = 0; k < onsAt.size(); ++k) swings = swings && std::abs (onsAt[k] - ((int) k * 6000 + (k % 2 == 1 ? 600 : 0))) <= 1;
+        std::printf ("  arp under a running host with swing 0.2 at 1/16: %d of 16 steps in a bar, the off-beats %d samples late\n", (int) onsAt.size(), onsAt.size() > 1 ? onsAt[1] - 6000 : -1);
+        CHECK (swings);
+    }
+    // Hold switched off lets the latched chord go.
+    {
+        Arpeggiator latch;
+        latch.prepare (48000.0);
+        Arpeggiator::Params hp = p;
+        hp.hold = true;
+        juce::MidiBuffer buf;
+        buf.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+        latch.process (buf, 512, hp, 120.0, std::nullopt, false);
+        buf.clear();
+        buf.addEvent (juce::MidiMessage::noteOff (1, 60), 0);
+        for (int b = 0; b < 60; ++b) { latch.process (buf, 512, hp, 120.0, std::nullopt, false); buf.clear(); }
+        hp.hold = false;
+        int onsAfter = 0;
+        for (int b = 0; b < 120; ++b)
+        {
+            latch.process (buf, 512, hp, 120.0, std::nullopt, false);
+            if (b > 0) for (const auto meta : buf) if (meta.getMessage().isNoteOn()) ++onsAfter;
+            buf.clear();
+        }
+        CHECK (onsAfter == 0);
     }
 
     // Off: everything passes straight through.
@@ -3479,6 +3582,191 @@ static int regrow (const juce::StringArray& args)
     return written > 0 ? 0 : 1;
 }
 
+// What the audit of the whole instrument (29 November) found and fixed in the engine-side code, pinned
+// so it cannot come back. (What needs a whole processor is checked by `StacksUiKit --audit-check`.)
+static void testAuditFixes()
+{
+    section ("audit fixes");
+
+    // Modulation targets are stored by number in a host's saved state: their order is a file format.
+    // (Life Speed was added in the middle of the table once, and every saved connection to an effect
+    // knob moved to its neighbour.)
+    CHECK (modTargetNames().size() == 111);
+    CHECK (modTargetForParam ((int) P::filter_cutoff) == 28);
+    CHECK (modTargetForParam ((int) P::dist_drive) == 64);
+    CHECK (modTargetForParam ((int) P::chorus_mix) == 76);
+    CHECK (modTargetForParam ((int) P::delay_mix) == 82);
+    CHECK (modTargetForParam ((int) P::reverb_mix) == 89);
+    CHECK (! isModulatableParam ((int) P::life_speed) && ! modTargetNames().contains ("Life Speed"));
+
+    // A whole number below zero is itself: -12 used to read as -11, every negative Coarse a semitone sharp.
+    {
+        SynthParams sp;
+        sp.v[(int) P::oscA_coarse] = -12.0f;    CHECK (sp.geti (P::oscA_coarse) == -12);
+        sp.v[(int) P::oscA_coarse] = -11.9999f; CHECK (sp.geti (P::oscA_coarse) == -12);
+        sp.v[(int) P::oscA_coarse] = -1.0f;     CHECK (sp.geti (P::oscA_coarse) == -1);
+        sp.v[(int) P::oscA_coarse] = 7.0f;      CHECK (sp.geti (P::oscA_coarse) == 7);
+    }
+
+    // Mirror warp at amount 0 is the identity everywhere, the very end of the cycle included (0/0 there).
+    for (float ph : { 0.0f, 0.25f, 0.999f, 1.0f })
+    {
+        CHECK (std::isfinite (warpPhase (WarpMirror, ph, 0.0f)));
+        CHECK_NEAR (warpPhase (WarpMirror, ph, 0.0f), ph, 1.0e-6);
+    }
+
+    // A value typed in a host, in the units a person types.
+    CHECK_NEAR (parseParamText (spec (P::comp_attack), "25ms"), 25.0, 1.0e-4);       // a knob in ms: 25, not 0.025
+    CHECK_NEAR (parseParamText (spec (P::aenv_attack), "300ms"), 0.3, 1.0e-6);       // a knob in seconds
+    CHECK_NEAR (parseParamText (spec (P::aenv_attack), "1.5s"), 1.5, 1.0e-6);
+    CHECK_NEAR (parseParamText (spec (P::aenv_attack), "250"), 0.25, 1.0e-6);        // past the knob's range in seconds: it was meant in ms
+    CHECK_NEAR (parseParamText (spec (P::grain_size), "0.2s"), 200.0, 1.0e-3);
+    CHECK_NEAR (parseParamText (spec (P::filter_cutoff), "1,2k"), 1200.0, 1.0e-2);   // the decimal comma
+    CHECK_NEAR (parseParamText (spec (P::filter_cutoff), "1.2 kHz"), 1200.0, 1.0e-2);
+    CHECK_NEAR (parseParamText (spec (P::reverb_mix), "0,5"), 0.5, 1.0e-6);
+    CHECK_NEAR (parseParamText (spec (P::reverb_mix), "50%"), 0.5, 1.0e-6);
+    CHECK_NEAR (parseParamText (spec (P::dist_drive), "-6dB"), -6.0, 1.0e-6);
+    CHECK (readsAsNumber ("12 kHz") && readsAsNumber ("-3") && readsAsNumber (".5") && ! readsAsNumber ("open") && ! readsAsNumber (""));
+
+    // Patch JSON read loosely, as a model without the grammar or a hand edit writes it.
+    {
+        Patch p;
+        p.set (P::filter_cutoff, std::numeric_limits<float>::quiet_NaN());
+        CHECK (p.get (P::filter_cutoff) == spec (P::filter_cutoff).def);   // not a number: the default, never NaN in the engine
+        if (auto q = Patch::fromJson (R"json({"name":"L","params":{"mod1_source":"Velocity","mod1_dest":"Filter Cutoff","filter_cutoff":"12 kHz","filter_res":"open","reverb_mix":"50%"}})json"))
+        {
+            CHECK ((int) q->get (P::mod1_dest) == modTargetForParam ((int) P::filter_cutoff));   // "Filter Cutoff" has "off" in it: it used to become Off
+            CHECK_NEAR (q->get (P::filter_cutoff), 12000.0, 1.0);
+            CHECK (q->get (P::filter_res) == spec (P::filter_res).def);                            // a word is not a number: the knob is left alone
+            CHECK_NEAR (q->get (P::reverb_mix), 0.5, 1.0e-6);
+        }
+        else CHECK (false);
+
+        // A sound grown from one with a sample keeps the sample unless its JSON names another, or none.
+        Patch parent; parent.sampleFile = "Breath.wav";
+        if (auto kid = Patch::fromJson (R"json({"name":"Kid","params":{"filter_cutoff":500}})json", &parent)) CHECK (kid->sampleFile == "Breath.wav"); else CHECK (false);
+        if (auto kid = Patch::fromJson (R"json({"name":"Kid","sample":"","params":{}})json", &parent)) CHECK (kid->sampleFile.isEmpty()); else CHECK (false);
+
+        // What counts as a sound file in the library: a params object, or parameter ids of its own
+        // holding what a parameter can hold. The theme file has a "life" key too: a colour.
+        CHECK (Patch::looksLikePatch (juce::JSON::parse (Patch().toJson())));
+        CHECK (Patch::looksLikePatch (juce::JSON::parse (R"json({"name":"Flat","filter_cutoff":900})json")));
+        CHECK (Patch::looksLikePatch (juce::JSON::parse (R"json({"name":"Flat","oscA_wave":"Saw"})json")));
+        CHECK (! Patch::looksLikePatch (juce::JSON::parse (R"json({"accent":"#ff8800","background":"#101214","life":"#6dff8e"})json")));
+        CHECK (! Patch::looksLikePatch (juce::JSON::parse (R"json({"name":"My skin","pieces":["knob"]})json")));
+        CHECK (! Patch::looksLikePatch (juce::JSON::parse ("[1,2,3]")) && ! Patch::looksLikePatch (juce::var()));
+    }
+
+    // Hint words count as words. Found inside another word they are not the word.
+    CHECK (hintHasKeyword ("slow strings, darker", "string") && hintHasKeyword ("slow strings, darker", "dark") && hintHasKeyword ("slow strings, darker", "slow"));
+    CHECK (! hintHasKeyword ("slower", "lower") && hintHasKeyword ("a little lower", "lower"));
+    CHECK (! hintHasKeyword ("something wide", "thin") && hintHasKeyword ("something wide", "wide") && hintHasKeyword ("thinner", "thin"));
+    CHECK (! hintHasKeyword ("subtle bells", "sub") && hintHasKeyword ("subtle bells", "bell") && hintHasKeyword ("a sub bass", "sub"));
+    CHECK (! hintHasKeyword ("organic texture", "organ") && hintHasKeyword ("organic texture", "texture") && hintHasKeyword ("church organs", "organ"));
+    CHECK (! hintHasKeyword ("unstable drone", "stab") && hintHasKeyword ("unstable drone", "drone") && hintHasKeyword ("brass stabs", "stab"));
+    CHECK (hintHasKeyword ("metallic keys", "metal") && hintHasKeyword ("plucky, gritty", "pluck") && hintHasKeyword ("plucky, gritty", "grit"));
+    CHECK (hintHasKeyword ("one octave down please", "octave down") && hintHasKeyword ("808s", "808") && hintHasKeyword ("keyboard", "key"));
+    {
+        // and through the engine: "subtle bells" is five bells, not five basses
+        RandomPatchGenerator rnd;
+        GenerationProgress quiet;
+        GenerationRequest r;
+        r.count = 5; r.hint = "subtle bells"; r.designWaves = false;
+        int bells = 0;
+        for (const auto& p : rnd.generate (r, quiet)) if (p.category.containsIgnoreCase ("bell")) ++bells;
+        CHECK (bells == 5);
+        // a batch with no hint walks through the kinds: five sounds, five different kinds (it used to repeat one four times in five)
+        GenerationRequest plain;
+        plain.count = 5; plain.designWaves = false;
+        for (int run = 0; run < 20; ++run)
+        {
+            std::set<juce::String> kinds;
+            for (const auto& p : rnd.generate (plain, quiet)) kinds.insert (p.category);
+            CHECK ((int) kinds.size() == 5);
+        }
+    }
+
+    // Oscillator C, when it is heard, is in tune with the note like the other two.
+    {
+        Patch p;
+        p.set (P::oscC_level, 0.6f); p.set (P::oscC_coarse, 5.0f); p.set (P::oscC_fine, 37.0f);
+        keepPatchInTune (p);
+        CHECK ((int) p.get (P::oscC_coarse) == 7 && p.get (P::oscC_fine) <= 20.0f);
+        Patch silent;
+        silent.set (P::oscC_level, 0.0f); silent.set (P::oscC_coarse, 5.0f);
+        keepPatchInTune (silent);
+        CHECK ((int) silent.get (P::oscC_coarse) == 5);   // not heard: left as it is
+    }
+
+    // A mutation leaves what is the player's: how far the wheel bends, and the sequencer they set up.
+    {
+        Patch base;
+        base.set (P::bend_range, 7.0f); base.set (P::seq_steps, 11.0f); base.set (P::seq_rate, 2.0f); base.set (P::seq_slew, 0.33f);
+        int moved = 0, others = 0;
+        for (int seed = 1; seed <= 200; ++seed)
+        {
+            Patch p = base;
+            mutatePatch (p, 1.0f, seed * 7919);
+            if ((int) p.get (P::bend_range) != 7 || (int) p.get (P::seq_steps) != 11 || (int) p.get (P::seq_rate) != 2 || std::abs (p.get (P::seq_slew) - 0.33f) > 1.0e-6f) ++moved;
+            if (std::abs (p.get (P::filter_cutoff) - base.get (P::filter_cutoff)) > 1.0f) ++others;
+        }
+        CHECK (moved == 0);
+        CHECK (others > 100);   // it is still a mutation
+    }
+
+    // An audition's notes leave the arpeggiator when the audition ends, latched or not: with Hold on in
+    // the auditioned sound they used to stay in the pattern, and the audition never stopped.
+    {
+        Arpeggiator arp;
+        arp.prepare (48000.0);
+        Arpeggiator::Params ap;
+        ap.mode = 1; ap.rate = 3; ap.hold = true;
+        juce::MidiBuffer midi;
+        auto run = [&] (int blocks)
+        {
+            int notesOn = 0;
+            for (int b = 0; b < blocks; ++b)
+            {
+                arp.process (midi, 512, ap, 120.0, std::nullopt, false);
+                for (const auto meta : midi) if (meta.getMessage().isNoteOn()) ++notesOn;
+                midi.clear();
+            }
+            return notesOn;
+        };
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0);
+        const int played = run (100);                 // about a second: eight steps at 1/16
+        midi.addEvent (juce::MidiMessage::noteOff (1, 60), 0);
+        const int latched = run (100);                // Hold keeps the released key in the pattern
+        arp.forget (60);
+        run (30);                                     // the step that was sounding ends
+        const int after = run (100);
+        std::printf ("  arp with Hold: %d steps while the key is down, %d after it is released, %d after the key is forgotten\n", played, latched, after);
+        CHECK (played > 3 && latched > 3 && after == 0);
+    }
+
+    // A grown sound may keep its parent's filter design, but not arrive at a state the guard exists to
+    // prevent when its parent was not in one.
+    {
+        const auto& types = filterTypeNames();
+        Patch parent; parent.category = "Bass";
+        parent.set (P::filter_type, (float) types.indexOf ("LP24")); parent.set (P::filter_cutoff, 400.0f); parent.set (P::filter_env, 2.0f);
+        Patch stillParent = parent; guardFilters (stillParent, 5);
+        CHECK (stillParent.sameValuesAs (parent));                    // a sound the rules leave alone
+        Patch child = parent;                                           // what an idea move does to it now and then
+        child.set (P::filter_type, (float) types.indexOf ("HP24")); child.set (P::filter_cutoff, 1200.0f); child.set (P::filter_env, 2.5f);
+        guardGrownFilters (child, { parent }, 5);
+        const auto childType = types[(int) child.get (P::filter_type)];
+        CHECK (childType != "HP24" && ! (childType.startsWith ("HP") && child.get (P::filter_cutoff) > 300.0f));   // the bass keeps its body
+
+        Patch thinParent = parent;                                      // built that way on purpose
+        thinParent.set (P::filter_type, (float) types.indexOf ("HP24")); thinParent.set (P::filter_cutoff, 1200.0f); thinParent.set (P::filter_env, 2.5f);
+        Patch thinChild = thinParent; thinChild.set (P::filter_cutoff, 1500.0f);
+        const Patch before = thinChild;
+        guardGrownFilters (thinChild, { thinParent }, 5);
+        CHECK (thinChild.sameValuesAs (before));                        // its child may be too
+    }
+}
+
 int main (int argc, char** argv)
 {
     if (argc > 1 && juce::String (argv[1]) == "--taste")
@@ -3560,6 +3848,7 @@ int main (int argc, char** argv)
     testCharacterAndEffects();
     testRandomGenerator();
     testLlmGenerator();
+    testAuditFixes();
     std::printf ("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

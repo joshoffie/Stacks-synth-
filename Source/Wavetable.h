@@ -358,7 +358,7 @@ inline float warpPhase (int mode, float p, float amt) noexcept
                            return p < x0 ? 0.5f * p / x0 : 0.5f + 0.5f * (p - x0) / (1.0f - x0); }
         case WarpPwm:    return std::min (0.9995f, p / (1.0f - 0.95f * amt));                       // the wave is squeezed into the first part of the cycle
         case WarpMirror: { const float c = 1.0f - 0.5f * amt;                                    // forward to the peak, then backward to the start:
-                           return p < c ? p / c : (1.0f - p) / (1.0f - c); }                       // the peak slides from the end (identity) to the middle, no jump at the wrap
+                           return p <= c ? p / c : (1.0f - p) / (1.0f - c); }                      // the peak slides from the end (identity) to the middle, no jump at the wrap (<=: at amount 0 and phase exactly 1 the other branch is 0/0)
         default:         return p;
     }
 }

@@ -134,6 +134,9 @@ private:
         juce::TextButton remove;
     };
     std::vector<std::unique_ptr<Row>> rows;
+    int rowsSource = -1;                               // the source and the (slot, target) pairs the rows were built from:
+    std::vector<std::pair<int, int>> rowsShown;        // an update that changes neither rebuilds nothing
+    void wireKnob (ParamKnob&);                        // this tab's own knobs take a dropped modulator and show their rings
     juce::Viewport viewport;
     juce::Component list;
     juce::Label emptyLabel;                      // "no connections" in the list

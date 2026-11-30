@@ -221,6 +221,7 @@ float LifeShapes::tick (int osc, const TableRef* table, float advance, float sec
             s.home.store (s.homeNow, std::memory_order_relaxed);
         }
         s.table = table;
+        s.frames = table != nullptr ? table->frames : 0;   // kept here: journey() must not read a table that may be gone by the next block
         s.serial = table != nullptr ? table->serial : 0;
         s.placed = false;
         s.gain = 0.0f;
@@ -348,9 +349,9 @@ float LifeShapes::tick (int osc, const TableRef* table, float advance, float sec
 bool LifeShapes::journey (int osc, double& moment, double& travelled) const noexcept
 {
     const auto& s = oscs[juce::jlimit (0, kNumOscs - 1, osc)];
-    if (s.table == nullptr || ! s.placed)
+    if (s.table == nullptr || ! s.placed || s.frames <= 0)
         return false;
-    const double step = Tables::walkStep (s.table->frames);
+    const double step = Tables::walkStep (s.frames);
     moment = s.pos * step;
     travelled = juce::jmax (0.0, s.pos - (double) s.homeNow) * step;
     return true;

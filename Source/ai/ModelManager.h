@@ -2,6 +2,7 @@
 
 #include <juce_core/juce_core.h>
 #include <juce_events/juce_events.h>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -70,6 +71,7 @@ private:
     std::unique_ptr<juce::URL::DownloadTask> task;
     ModelInfo info;
     juce::File partFile;
+    std::atomic<juce::int64> expectedBytes { 0 };   // the length the server announced (set on the download thread)
     std::shared_ptr<bool> alive;   // lets late callbacks notice we're gone
 };
 

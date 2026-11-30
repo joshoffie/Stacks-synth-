@@ -1844,9 +1844,445 @@ static int keysCheck()
     return failures == 0 ? 0 : 1;
 }
 
+// The fixes of the whole-instrument audit that need a whole processor (the engine-side ones are in
+// StacksTests): a saved state from the builds that numbered the modulation targets differently, undo
+// steps for edits that had none, the library's guard against files that are not sounds, imports that
+// share a name, and the lab's bookkeeping.
+static int auditCheck()
+{
+    using namespace stacks;
+    if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first: this check saves sounds, samples and a theme file into the library of the home it is given\n");
+        return 2;
+    }
+    int failures = 0;
+    auto check = [&] (bool ok, const juce::String& what) { std::printf ("  %s  %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+    const auto library = StacksAudioProcessor::libraryRoot();
+    if (library.getChildFile ("My Sounds").exists() || library.getChildFile ("theme.json").exists() || StacksAudioProcessor::samplesDirectory().getChildFile ("Kick.wav").exists())
+    {
+        std::printf ("the home given has been used before: give this check a fresh empty one\n  %s\n", library.getFullPathName().toRawUTF8());
+        return 2;
+    }
+
+    const double sr = 48000.0;
+    const int block = 512;
+    auto p = std::make_unique<StacksAudioProcessor>();
+    p->prepareToPlay (sr, block);
+    p->seedLife (4242);
+    p->setEngine ({ EngineKind::Random, {} });
+    auto real = [] (StacksAudioProcessor& of, P param) { return of.apvts.getRawParameterValue (paramId (param))->load(); };
+    auto setReal = [] (StacksAudioProcessor& of, P param, float v) { if (auto* q = of.apvts.getParameter (paramId (param))) q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+    auto wait = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+    auto grown = [&]
+    {
+        const double deadline = juce::Time::getMillisecondCounterHiRes() + 60.0 * 1000.0;
+        bool started = false;
+        while (juce::Time::getMillisecondCounterHiRes() < deadline)
+        {
+            wait (50);
+            started = started || p->lab().generating;
+            if (started && ! p->lab().generating) break;
+        }
+        wait (200);
+    };
+    juce::AudioBuffer<float> buffer (2, block);
+    auto play = [&] (int blocks, bool noteOn)
+    {
+        for (int b = 0; b < blocks; ++b)
+        {
+            juce::MidiBuffer midi;
+            if (b == 0 && noteOn) midi.addEvent (juce::MidiMessage::noteOn (1, 57, 0.8f), 0);
+            buffer.clear();
+            p->processBlock (buffer, midi);
+        }
+    };
+
+    //------------------------------------------------------------------------------------------
+    std::printf ("saved states\n");
+    {
+        std::function<juce::XmlElement* (juce::XmlElement&, const juce::String&)> paramElement = [&] (juce::XmlElement& e, const juce::String& id) -> juce::XmlElement*
+        {
+            if (e.hasTagName ("PARAM") && e.getStringAttribute ("id") == id) return &e;
+            for (auto* child : e.getChildIterator())
+                if (auto* found = paramElement (*child, id)) return found;
+            return nullptr;
+        };
+        std::function<bool (juce::XmlElement&, const juce::String&)> removeParam = [&] (juce::XmlElement& e, const juce::String& id)
+        {
+            for (auto* child : e.getChildIterator())
+            {
+                if (child->hasTagName ("PARAM") && child->getStringAttribute ("id") == id) { e.removeChildElement (child, true); return true; }
+                if (removeParam (*child, id)) return true;
+            }
+            return false;
+        };
+        auto destOf = [&] (StacksAudioProcessor& of, int slot) { return juce::roundToInt (of.apvts.getRawParameterValue (paramId (modDestParam (slot)))->load()); };
+        auto asBinary = [] (const juce::XmlElement& xml) { juce::MemoryBlock data; juce::AudioProcessor::copyXmlToBinary (xml, data); return data; };
+
+        const int cutoff = modTargetForParam ((int) P::filter_cutoff), delayMix = modTargetForParam ((int) P::delay_mix);
+        const int distDrive = modTargetForParam ((int) P::dist_drive), reverbMix = modTargetForParam ((int) P::reverb_mix);
+        const int a = p->addModulation (SrcLfo3, delayMix, 0.4f);
+        const int b = p->addModulation (SrcLfo3, cutoff, 0.2f);
+        const int c = p->addModulation (SrcLfo4, distDrive, 0.25f);
+        const int d = p->addModulation (SrcLfo4, reverbMix, 0.25f);
+        setReal (*p, P::life_speed, 5.0f);
+        juce::MemoryBlock now;
+        p->getStateInformation (now);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (now.getData(), (int) now.getSize());
+        const bool readable = xml != nullptr && a >= 0 && b >= 0 && c >= 0 && d >= 0 && paramElement (*xml, paramId (modDestParam (a))) != nullptr;
+        check (readable && xml->hasAttribute ("targets"), "a saved state says which numbering its connections' targets are in");
+        if (readable)
+        {
+            // as the builds with Life Speed in the middle of the target list saved it: no mark, and
+            // every target from Dist Drive on is one higher (Life Speed itself had Dist Drive's number)
+            juce::XmlElement between (*xml);
+            between.removeAttribute ("targets");
+            for (int slot : { a, b, c })
+                if (auto* e = paramElement (between, paramId (modDestParam (slot))))
+                    e->setAttribute ("value", (double) (destOf (*p, slot) >= distDrive ? destOf (*p, slot) + 1 : destOf (*p, slot)));
+            if (auto* e = paramElement (between, paramId (modDestParam (d)))) e->setAttribute ("value", (double) distDrive);   // a connection to Life Speed, which is no target now
+            auto q = std::make_unique<StacksAudioProcessor>();
+            const auto data = asBinary (between);
+            q->setStateInformation (data.getData(), (int) data.getSize());
+            check (destOf (*q, a) == delayMix && destOf (*q, c) == distDrive && destOf (*q, b) == cutoff,
+                   "a state from those builds comes back with every connection on the knob it was on (Delay Mix " + juce::String (destOf (*q, a)) + ", Dist Drive " + juce::String (destOf (*q, c)) + ", Cutoff " + juce::String (destOf (*q, b)) + ")");
+            check (destOf (*q, d) == 0, "and its connection to Life Speed, which is not a target any more, comes back switched off");
+            check (std::abs (real (*q, P::life_speed) - 5.0f) < 0.01f, "with the Life Speed it was saved with");
+
+            // as the builds before Life Speed saved it: no mark, no Life Speed, the numbers of today
+            juce::XmlElement before (*xml);
+            before.removeAttribute ("targets");
+            const bool removed = removeParam (before, "life_speed");
+            auto r = std::make_unique<StacksAudioProcessor>();
+            setReal (*r, P::life_speed, 7.0f);
+            const auto old = asBinary (before);
+            r->setStateInformation (old.getData(), (int) old.getSize());
+            check (removed && destOf (*r, a) == delayMix && destOf (*r, c) == distDrive && destOf (*r, b) == cutoff && destOf (*r, d) == reverbMix,
+                   "a state from before Life Speed existed is left exactly as it is");
+            check (std::abs (real (*r, P::life_speed) - 1.0f) < 0.01f, "and a knob it does not mention goes to its default (Life Speed 1), not to whatever this copy had");
+
+            // as it is saved now
+            auto s = std::make_unique<StacksAudioProcessor>();
+            s->setStateInformation (now.getData(), (int) now.getSize());
+            check (destOf (*s, a) == delayMix && destOf (*s, c) == distDrive && destOf (*s, d) == reverbMix, "and today's state comes back as saved");
+        }
+        for (int slot : { a, b, c, d }) if (slot >= 0) p->clearModulation (slot);
+        setReal (*p, P::life_speed, 1.0f);
+    }
+
+    //------------------------------------------------------------------------------------------
+    std::printf ("undo\n");
+    std::vector<float> laneA (16, 0.0f), laneB (16, 0.0f);
+    laneA[0] = 0.5f; laneB[0] = -0.75f; laneB[3] = 0.25f;
+    {
+        const auto untouched = p->currentPatch().seqSteps;
+        p->pushUndoSnapshot(); p->setSequence (laneA);   // as the step lane does when the mouse comes up
+        const auto afterA = p->currentPatch().seqSteps;
+        p->pushUndoSnapshot(); p->setSequence (laneB);
+        const auto afterB = p->currentPatch().seqSteps;
+        p->undo();
+        check (afterA != untouched && afterB != afterA && p->currentPatch().seqSteps == afterA, "two strokes in the step lane are two undo steps: one undo takes back the second only");
+        p->undo();
+        check (p->currentPatch().seqSteps == untouched, "and the next undo takes back the first");
+
+        setReal (*p, P::life, 3.0f);
+        play (40, true);
+        p->setLifeFrozen (true);
+        const bool held = p->lifeFrozen();
+        p->undo();
+        check (held && ! p->lifeFrozen() && juce::roundToInt (real (*p, P::life)) == 3, "Freeze is an undo step of its own: undo lets the tables move again and changes nothing else");
+    }
+
+    //------------------------------------------------------------------------------------------
+    std::printf ("keeping a sound\n");
+    const auto mine = library.getChildFile ("My Sounds");
+    juce::File kept;
+    {
+        kept = p->savePreset ("Audit Sound", mine, true);
+        check (kept.existsAsFile() && ! p->currentIsEdited(), "a sound just kept reads as unchanged");
+        p->setLifeFrozen (true);
+        check (p->currentIsEdited(), "frozen since then, it reads as changed, so Keep this sound saves it (it used to light the row and write nothing)");
+        p->setLifeFrozen (false);
+        check (! p->currentIsEdited(), "let go again, it is the kept sound once more");
+        p->pushUndoSnapshot(); p->setSequence (laneB);
+        check (p->currentIsEdited(), "a change of the step lane alone counts as a change too");
+        p->undo();
+    }
+
+    //------------------------------------------------------------------------------------------
+    std::printf ("the library\n");
+    {
+        const auto theme = library.getChildFile ("theme.json");
+        const juce::String themeText = "{\n  \"accent\": \"#ff8800\",\n  \"life\": \"#6dff8e\"\n}\n";
+        theme.replaceWithText (themeText);
+        const auto themeOnDisk = theme.loadFileAsString();   // (as written: the line ends are the system's)
+        check (! p->loadLibraryPatch (theme), "the theme file does not open as a sound");
+        p->toggleFavouriteFile (theme);
+        check (themeOnDisk.contains ("#ff8800") && theme.loadFileAsString() == themeOnDisk, "and a click on its heart leaves the file exactly as it was (it used to be written back as an Init sound)");
+        const auto stray = mine.getChildFile ("notes.json");
+        const juce::String strayText = "{ \"todo\": [\"more bass\"], \"name\": \"not a sound\" }";
+        stray.replaceWithText (strayText);
+        p->toggleFavouriteFile (stray);
+        check (! p->loadLibraryPatch (stray) && stray.loadFileAsString() == strayText, "nor is any other JSON that is not a sound opened or rewritten");
+        for (const char* name : { "Samples", "Taste", "skin" }) library.getChildFile (name).createDirectory();
+        bool offered = false;
+        for (const auto& f : p->libraryFolders()) offered = offered || f.getFileName() == "Samples" || f.getFileName() == "Taste" || f.getFileName() == "skin";
+        check (! offered, "the sample, ratings and skin folders are not offered as places to save a sound");
+        const auto before = kept.loadFileAsString();
+        p->toggleFavouriteFile (kept);
+        check (kept.loadFileAsString() != before && p->loadLibraryPatch (kept) && p->currentPatch().favourite, "a sound's heart still flips in its file, and the sound still opens");
+        check (StacksAudioProcessor::fileNameFor ("~Lead") == "Lead" && StacksAudioProcessor::fileNameFor (".hidden") == "hidden"
+               && StacksAudioProcessor::fileNameFor ("") == "Patch" && StacksAudioProcessor::fileNameFor ("A/B: C?") == "AB C", "a name becomes a file name that stays in its folder: no leading ~ or dot, nothing the system forbids");
+        const auto tilde = p->savePreset ("~Lead", mine, true);
+        check (tilde.existsAsFile() && tilde.getParentDirectory() == mine && tilde.getFileName() == "Lead.json" && p->currentPatchName() == "~Lead",
+               "a sound named \"~Lead\" is saved inside its folder, under its own name (the save used to fail)");
+    }
+
+    //------------------------------------------------------------------------------------------
+    std::printf ("imports\n");
+    {
+        auto wav = [] (const juce::File& file, int samples, double hz)   // 16-bit mono, 44.1 kHz
+        {
+            file.getParentDirectory().createDirectory();
+            juce::MemoryOutputStream out;
+            const int dataBytes = samples * 2;
+            out.write ("RIFF", 4); out.writeInt (36 + dataBytes); out.write ("WAVEfmt ", 8); out.writeInt (16);
+            out.writeShort (1); out.writeShort (1); out.writeInt (44100); out.writeInt (44100 * 2); out.writeShort (2); out.writeShort (16);
+            out.write ("data", 4); out.writeInt (dataBytes);
+            for (int i = 0; i < samples; ++i)
+                out.writeShort ((short) juce::roundToInt (12000.0 * std::sin (juce::MathConstants<double>::twoPi * hz * (double) i / 44100.0)));
+            file.replaceWithData (out.getData(), out.getDataSize());
+        };
+        const auto scratch = library.getParentDirectory().getChildFile ("audit packs");
+        const auto kickA = scratch.getChildFile ("Pack A").getChildFile ("Kick.wav");
+        const auto kickB = scratch.getChildFile ("Pack B").getChildFile ("Kick.wav");
+        const auto kickC = scratch.getChildFile ("Pack C").getChildFile ("Kick.wav");
+        wav (kickA, 4410, 110.0);
+        wav (kickB, 6000, 220.0);   // another length
+        wav (kickC, 4410, 330.0);   // the same length as the first, other audio
+        const auto store = StacksAudioProcessor::samplesDirectory();
+        auto stored = [&] { return store.getChildFile (p->currentPatch().sampleFile); };
+        juce::String error;
+        const bool first = p->importSample (kickA, error) && p->currentPatch().sampleFile == "Kick.wav" && stored().hasIdenticalContentTo (kickA);
+        check (first, "(a first Kick.wav is imported under its own name" + (error.isEmpty() ? juce::String() : ": " + error) + ")");
+        const bool second = p->importSample (kickB, error);
+        const auto nameB = p->currentPatch().sampleFile;
+        check (second && nameB != "Kick.wav" && stored().hasIdenticalContentTo (kickB) && store.getChildFile ("Kick.wav").hasIdenticalContentTo (kickA),
+               "another pack's Kick.wav goes in beside it as \"" + nameB + "\": the first one, which earlier sounds name, is untouched");
+        const bool third = p->importSample (kickC, error);
+        const auto nameC = p->currentPatch().sampleFile;
+        check (third && nameC != "Kick.wav" && nameC != nameB && stored().hasIdenticalContentTo (kickC) && store.getChildFile ("Kick.wav").hasIdenticalContentTo (kickA),
+               "so does one of exactly the same length (the old audio used to load under the new file's name)");
+        const int count = store.getNumberOfChildFiles (juce::File::findFiles, "*.wav");
+        const bool again = p->importSample (kickB, error);
+        check (again && p->currentPatch().sampleFile == nameB && store.getNumberOfChildFiles (juce::File::findFiles, "*.wav") == count, "the same file imported again is not copied twice");
+    }
+
+    //------------------------------------------------------------------------------------------
+    std::printf ("the lab\n");
+    {
+        p->requestNewBatch ("pad", 0.5f, "Pad ideas");
+        const bool began = p->lab().generating;
+        const auto seedName = p->lab().seed.name;
+        const int serial = p->lab().treeSerial;
+        p->requestNewBatch ("bass", 0.5f, "Bass ideas");
+        check (began && p->lab().generating && p->lab().seed.name == seedName && p->lab().treeSerial == serial,
+               "a second request while a batch grows changes nothing (it used to wipe the tree the batch was filling)");
+        grown();
+        check ((int) p->lab().candidates.size() == StacksAudioProcessor::kAiPatchesPerBatch && p->lab().generation == 1, "and that batch arrives whole, as generation 1");
+
+        check (p->loadLibraryPatch (kept) && p->currentPatch().favourite && p->currentPatch().filePath == kept.getFullPathName(), "(a hearted sound from the library is loaded)");
+        p->requestEvolve ("", 0.3f);
+        grown();
+        bool fresh = ! p->lab().candidates.empty();
+        for (const auto& child : p->lab().candidates) fresh = fresh && child.filePath.isEmpty() && ! child.favourite;
+        check (fresh, "the sounds grown from it are new sounds: no file of their own yet (Save does not offer to overwrite the parent) and no heart");
+
+        if (p->lab().candidates.size() >= 2)
+        {
+            p->audition (0);
+            p->audition (1);
+            const bool second = p->lab().auditioned == 1;
+            p->undo();
+            check (second && p->lab().auditioned == 0 && p->currentPatchName() == p->lab().candidates[0].name, "after an undo, the block marked as playing is the one whose sound is loaded again");
+        }
+        else check (false, "(two blocks to audition)");
+
+        p->requestNewBatch ("keys", 0.5f, "Keys ideas");
+        const bool growing = p->lab().generating;
+        p->clearLab();
+        wait (1500);
+        bool savedAsZero = false;
+        for (const auto& f : StacksAudioProcessor::historyRoot().findChildFiles (juce::File::findDirectories, false)) savedAsZero = savedAsZero || f.getFileName().startsWith ("Gen 0 ");
+        check (growing && p->lab().candidates.empty() && ! p->lab().generating && p->lab().generation == 0 && ! savedAsZero,
+               "Start over during a batch: nothing of that batch arrives afterwards, and no \"Gen 0\" folder is saved for it");
+
+        // a family tree of 46 generations, each grown from the one before
+        Patch seed; seed.name = "Root";
+        juce::Array<juce::var> history;
+        auto oneSound = [] (const juce::String& name) { Patch c; c.name = name; juce::Array<juce::var> list; list.add (c.toVar()); return juce::var (list); };
+        auto parentsOf = [] (int generation) { juce::Array<juce::var> refs; if (generation >= 0) { juce::Array<juce::var> pair; pair.add (generation); pair.add (0); refs.add (juce::var (pair)); } return juce::var (refs); };
+        for (int i = 0; i < 45; ++i)
+        {
+            auto* h = new juce::DynamicObject();
+            h->setProperty ("candidates", oneSound ("G" + juce::String (i)));
+            h->setProperty ("seed", seed.toVar());
+            h->setProperty ("seedIsPatch", i > 0);
+            h->setProperty ("generation", i + 1);
+            h->setProperty ("parents", parentsOf (i - 1));
+            history.add (juce::var (h));
+        }
+        auto* tree = new juce::DynamicObject();
+        tree->setProperty ("generation", 46);
+        tree->setProperty ("auditioned", -1);
+        tree->setProperty ("candidates", oneSound ("Newest"));
+        tree->setProperty ("seed", seed.toVar());
+        tree->setProperty ("seedIsPatch", true);
+        tree->setProperty ("parents", parentsOf (44));
+        tree->setProperty ("history", history);
+        p->loadLabJsonForTools (juce::JSON::toString (juce::var (tree)));
+        const bool loaded = (int) p->lab().history.size() == 45 && p->patchAt (44, 0) != nullptr && p->patchAt (44, 0)->name == "G44";
+        juce::MemoryBlock saved;
+        p->getStateInformation (saved);
+        p->clearLab();
+        p->setStateInformation (saved.getData(), (int) saved.getSize());
+        const auto& lab = p->lab();
+        const bool linked = (int) lab.history.size() == 40 && lab.currentParents.size() == 1 && lab.currentParents[0] == std::pair<int, int> (39, 0)
+                         && p->patchAt (39, 0) != nullptr && p->patchAt (39, 0)->name == "G44"
+                         && lab.history[1].parents.size() == 1 && lab.history[1].parents[0] == std::pair<int, int> (0, 0)
+                         && p->patchAt (0, 0) != nullptr && p->patchAt (0, 0)->name == "G5";
+        check (loaded && linked, "a family tree longer than the 40 generations a save keeps comes back with every link on its parent (" + juce::String ((int) lab.history.size()) + " generations back"
+                                 + (lab.currentParents.empty() ? juce::String() : ", the newest grown from generation " + juce::String (lab.currentParents[0].first)) + ")");
+        p->clearLab();
+    }
+
+    //------------------------------------------------------------------------------------------
+    std::printf ("the engine\n");
+    {
+        // A per-note LFO shaking the level, and the mod wheel connected to that LFO's Rate.
+        Patch tremolo;
+        tremolo.name = "Rate check";
+        tremolo.set (P::oscA_level, 1.0f); tremolo.set (P::oscB_level, 0.0f); tremolo.set (P::oscC_level, 0.0f);
+        tremolo.set (P::reverb_mix, 0.0f); tremolo.set (P::delay_mix, 0.0f); tremolo.set (P::chorus_mix, 0.0f);
+        tremolo.set (P::aenv_attack, 0.001f); tremolo.set (P::aenv_sustain, 1.0f); tremolo.set (P::filter_cutoff, 20000.0f);
+        tremolo.set (P::lfo1_mode, 1.0f); tremolo.set (P::lfo1_shape, (float) ShapeSine); tremolo.set (P::lfo1_sync, 0.0f); tremolo.set (P::lfo1_rate, 2.0f);
+        tremolo.set (modSourceParam (0), (float) SrcLfo1);     tremolo.set (modDestParam (0), (float) TargetAmp);                               tremolo.set (modAmountParam (0), 0.8f);
+        tremolo.set (modSourceParam (1), (float) SrcModWheel); tremolo.set (modDestParam (1), (float) modTargetForParam ((int) P::lfo1_rate)); tremolo.set (modAmountParam (1), 0.5f);
+        p->applyPatch (tremolo);
+        setReal (*p, P::life, 0.0f);
+        wait (50);
+        // how many times the level swells in two seconds of a held note
+        auto swells = [&] (int wheel)
+        {
+            std::vector<float> level;
+            const int blocks = (int) (2.0 * sr / block);
+            for (int b = 0; b < blocks + 20; ++b)
+            {
+                juce::MidiBuffer midi;
+                if (b == 0) { midi.addEvent (juce::MidiMessage::controllerEvent (1, 1, wheel), 0); midi.addEvent (juce::MidiMessage::allNotesOff (1), 0); }
+                if (b == 20) midi.addEvent (juce::MidiMessage::noteOn (1, 57, 0.8f), 0);   // (after the wheel has arrived and the note before has gone)
+                buffer.clear();
+                p->processBlock (buffer, midi);
+                if (b >= 20)
+                    for (int start = 0; start + 128 <= block; start += 128)
+                        level.push_back (buffer.getRMSLevel (0, start, 128));
+            }
+            float lo = 1.0e9f, hi = 0.0f;
+            for (size_t i = level.size() / 10; i < level.size(); ++i) { lo = juce::jmin (lo, level[i]); hi = juce::jmax (hi, level[i]); }
+            const float up = lo + 0.65f * (hi - lo), down = lo + 0.35f * (hi - lo);
+            int count = 0; bool above = false;
+            for (size_t i = level.size() / 10; i < level.size(); ++i)
+            {
+                if (! above && level[i] > up) { above = true; ++count; }
+                else if (above && level[i] < down) above = false;
+            }
+            return hi > 1.0e-4f ? count : -1;
+        };
+        const int slow = swells (0), fast = swells (127);
+        check (slow >= 2 && slow <= 6 && fast >= 2 * slow,
+               "a per-note LFO follows what is connected to its Rate: " + juce::String (slow) + " swells in two seconds with the wheel down, " + juce::String (fast) + " with it up (it used to be the same)");
+        juce::MidiBuffer off;
+        off.addEvent (juce::MidiMessage::controllerEvent (1, 1, 0), 0);
+        off.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+        buffer.clear();
+        p->processBlock (buffer, off);
+    }
+
+    //------------------------------------------------------------------------------------------
+    std::printf ("the mix\n");
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> editor (p->createEditor());
+        if (auto* e = dynamic_cast<StacksAudioProcessorEditor*> (editor.get()))
+        {
+            e->setSize (1500, 860);
+            auto& home = e->simpleScreen();
+            home.pickKind ("Pad");
+            grown();
+            home.addToMix (0, 0);
+            home.addToMix (0, 1);
+            const bool two = home.mixCount() == 2;
+            home.pickKind ("Bass");
+            check (two && home.mixCount() == 0, "two blocks ticked for the mix are not ticked on the next sound's tree (\"Grow five from these 2\" used to stay, over sounds nobody chose)");
+            grown();
+            home.addToMix (0, 2);
+            const bool one = home.mixCount() == 1;
+            p->clearLab();
+            check (one && home.mixCount() == 0, "nor after Start over");
+
+            // The "..." pop-out of a section: it lives inside the plug-in's own picture, one at a time,
+            // and closing the window with it open takes it down cleanly.
+            std::printf ("the pop-out\n");
+            e->showSynth (-1);
+            wait (100);
+            const auto dots = juce::String::fromUTF8 ("\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2");
+            std::vector<juce::TextButton*> more;
+            std::function<void (juce::Component&)> findMore = [&] (juce::Component& c)
+            {
+                if (! c.isVisible()) return;   // (this window is not on a screen, so "showing" is asked level by level)
+                if (auto* b = dynamic_cast<juce::TextButton*> (&c); b != nullptr && b->getButtonText() == dots) more.push_back (b);
+                for (auto* child : c.getChildren()) findMore (*child);
+            };
+            for (auto* child : e->getChildren()) findMore (*child);   // (the window itself is only made visible by a host)
+            auto boxes = [&]
+            {
+                std::vector<juce::CallOutBox*> found;
+                std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+                {
+                    if (auto* box = dynamic_cast<juce::CallOutBox*> (&c); box != nullptr && box->isVisible()) found.push_back (box);
+                    for (auto* child : c.getChildren()) walk (*child);
+                };
+                walk (*e);
+                return found;
+            };
+            if (more.size() >= 2)
+            {
+                more[0]->onClick();
+                wait (50);
+                const auto first = boxes();
+                const bool inside = first.size() == 1 && e->isParentOf (first[0]) && first[0]->getParentComponent() != e && first[0]->getNumChildComponents() > 0;
+                more[1]->onClick();
+                wait (50);
+                const auto second = boxes();
+                check (inside && second.size() == 1, "a section's \"...\" opens its pop-out inside the plug-in's own picture (scaled and styled with it), and the next one replaces it");
+                editor.reset();   // the window closes with the pop-out open
+                wait (50);
+                check (true, "closing the window with it open takes it down with the window");
+            }
+            else check (false, "(sections with a \"...\" button are on screen: " + juce::String ((int) more.size()) + ")");
+        }
+        else check (false, "(the window opens)");
+        editor.reset();
+    }
+
+    p.reset();
+    std::printf ("%s\n", failures == 0 ? "AUDIT CHECK PASSED" : "AUDIT CHECK FAILED");
+    return failures == 0 ? 0 : 1;
+}
+
 int main (int argc, char** argv)
 {
-    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check" && juce::String (argv[1]) != "--wave-motion" && juce::String (argv[1]) != "--life-speed" && juce::String (argv[1]) != "--rename-check" && juce::String (argv[1]) != "--simple-check"))
+    if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check" && juce::String (argv[1]) != "--wave-motion" && juce::String (argv[1]) != "--life-speed" && juce::String (argv[1]) != "--rename-check" && juce::String (argv[1]) != "--simple-check" && juce::String (argv[1]) != "--audit-check"))
     {
         std::printf ("usage: StacksUiKit <output directory> [scale] [preset.json]   (screens labeled with skin file names)\n"
                      "       StacksUiKit --export-skin <output directory> [scale]\n"
@@ -1858,6 +2294,7 @@ int main (int argc, char** argv)
                      "       StacksUiKit --keys-check                         (the on-screen keys and the sound stay together; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --marker-check [folder for pictures] (everything Life is moving is drawn in Life's green, and nothing else; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --simple-check [folder for pictures] (the simple screen worked as a player works it; needs CFFIXED_USER_HOME set to an empty folder)\n"
+                     "       StacksUiKit --audit-check                        (the fixes of the whole-instrument audit that need a whole processor: saved states, undo, the library, imports, the lab; needs CFFIXED_USER_HOME set to an EMPTY folder)\n"
                      "       StacksUiKit --wave-motion [patch.json] [level] [seconds]                     (how smoothly a wave display follows a table Life is reshaping; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-knobs <patch.json> [level] [seconds]                      (where Life takes each of its knobs, and how fast LFO 1 and 2 really ran; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --rename-check                       (the folders a copy called Stacks left are carried over to the new name; needs CFFIXED_USER_HOME set to an EMPTY folder)\n"
@@ -1889,6 +2326,8 @@ int main (int argc, char** argv)
                            argc > 4 ? juce::String (argv[4]).getIntValue() : 60);
     if (juce::String (argv[1]) == "--rename-check")
         return renameCheck();
+    if (juce::String (argv[1]) == "--audit-check")
+        return auditCheck();
     if (juce::String (argv[1]) == "--life-speed")
         return lifeSpeed (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File(), argc > 3 ? juce::String (argv[3]).getIntValue() : 6,
                           argc > 4 ? juce::String (argv[4]).getIntValue() : 512);

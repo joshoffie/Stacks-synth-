@@ -37,6 +37,7 @@ private:
     juce::Viewport viewport;
     juce::Component list;
     std::vector<std::unique_ptr<Row>> rows;
+    juce::String shownSignature;   // what the rows were last built from; an update that changes none of it rebuilds nothing
 };
 
 } // namespace stacks

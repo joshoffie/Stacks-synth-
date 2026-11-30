@@ -1034,6 +1034,8 @@ void SynthPanel::changeListenerCallback (juce::ChangeBroadcaster*)
 
 SynthPanel::~SynthPanel()
 {
+    advancedCallout.reset();   // before its contents, and before anything they are attached to
+    advancedContent.reset();
     stopTimer();
     processor.labBroadcaster.removeChangeListener (this);
     cancelPendingUpdate();
@@ -1234,12 +1236,22 @@ bool SynthPanel::keyPressed (const juce::KeyPress& key)
     return false;
 }
 
+// The "..." pop-out belongs to this panel and sits in the same picture as the panel (its parent, the
+// design-size container). It used to be launched on the top-level component, which in a plug-in is
+// the host wrapper's holder: closing the plug-in window with the box open made that holder delete a
+// box it did not own (the AU holder deletes its children), and the box was drawn outside the
+// plug-in's look and scale.
 void SynthPanel::showAdvanced (Section& section)
 {
-    auto content = std::make_unique<AdvancedBox> (apvts, section.title, section.colour, section.advanced);
-    auto* top = getTopLevelComponent();
-    const auto area = top->getLocalArea (section.moreButton.get(), section.moreButton->getLocalBounds());
-    juce::CallOutBox::launchAsynchronously (std::move (content), area, top);
+    advancedCallout.reset();   // the box before this one, if it is still up
+    advancedContent.reset();
+    auto* home = getParentComponent();
+    if (home == nullptr)
+        return;
+    advancedContent = std::make_unique<AdvancedBox> (apvts, section.title, section.colour, section.advanced);
+    const auto area = home->getLocalArea (section.moreButton.get(), section.moreButton->getLocalBounds());
+    advancedCallout = std::make_unique<juce::CallOutBox> (*advancedContent, area, home);
+    advancedCallout->enterModalState (true);   // a click anywhere else, or Esc, puts it away (it is deleted with the panel or by the next one)
 }
 
 SynthPanel::Section* SynthPanel::findSection (const juce::String& title)

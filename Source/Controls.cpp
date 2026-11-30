@@ -201,7 +201,7 @@ float ParamKnob::ringRadiusFor (int which) const
 
 bool ParamKnob::isInterestedInDragSource (const SourceDetails& details)
 {
-    return details.description.isInt() && isModulatableParam (paramIndex);
+    return details.description.isInt() && isModulatableParam (paramIndex) && onModulatorDropped != nullptr;   // a knob with nobody to make the connection does not light up for one
 }
 
 void ParamKnob::itemDragEnter (const SourceDetails& details)
@@ -259,12 +259,15 @@ void ParamKnob::updateTooltip()
 void ParamKnob::showModulationMenu()
 {
     if (paramIndex < 0) return;
-    const juce::String name (spec ((P) paramIndex).name);
+    const juce::String name = captionOverride.isNotEmpty() ? captionOverride : juce::String (spec ((P) paramIndex).name);   // the name this knob wears on its screen
     juce::PopupMenu menu;
     if (modulations.empty())
     {
-        menu.addItem (1, "Nothing modulates " + name, false);
-        menu.addItem (2, "To add one: press Assign in MODULATORS and click this knob, or drag an LFO tab here", false);
+        if (onModulatorDropped != nullptr)   // a knob on a screen without modulators (the simple one) says nothing about them
+        {
+            menu.addItem (1, "Nothing modulates " + name, false);
+            menu.addItem (2, "To add one: press Assign in MODULATORS and click this knob, or drag an LFO tab here", false);
+        }
     }
     else
     {
@@ -291,6 +294,10 @@ void ParamKnob::showModulationMenu()
         menu.addSeparator();
         menu.addItem (400, "Life may move " + name, true, processor->lifeMoves (paramIndex));
     }
+    // What anyone expects of a knob: an exact value typed in, and the way back to where it started.
+    menu.addSeparator();
+    menu.addItem (401, "Type a value...");
+    menu.addItem (402, "Reset to " + slider.getTextFromValue (slider.getDoubleClickReturnValue()) + "   (or double-click the knob)");
     juce::Component::SafePointer<ParamKnob> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe] (int result)
     {
@@ -301,6 +308,8 @@ void ParamKnob::showModulationMenu()
                 processor->setLifeMoves (safe->paramIndex, ! processor->lifeMoves (safe->paramIndex));
             return;
         }
+        if (result == 401) { safe->typeValue(); return; }
+        if (result == 402) { safe->setValueAsGesture (safe->slider.getDoubleClickReturnValue()); return; }
         auto& mods = safe->modulations;
         if (result >= 300)
         {
@@ -468,10 +477,58 @@ std::unique_ptr<juce::AccessibilityHandler> ParamKnob::createAccessibilityHandle
         }));
 }
 
+// One whole change, as a drag is: the host records it and undo takes it back in one step.
+void ParamKnob::setValueAsGesture (double realValue)
+{
+    if (paramIndex < 0)
+        return;
+    if (auto* param = state.getParameter (paramId ((P) paramIndex)))
+    {
+        const auto range = param->getNormalisableRange();
+        param->beginChangeGesture();
+        param->setValueNotifyingHost (range.convertTo0to1 (juce::jlimit (range.start, range.end, (float) realValue)));
+        param->endChangeGesture();
+    }
+}
+
+// A small window with the value as it reads on the knob, to type over ("1.2 kHz", "35", "-6").
+void ParamKnob::typeValue()
+{
+    if (paramIndex < 0)
+        return;
+    const auto& sp = spec ((P) paramIndex);
+    const juce::String unit (sp.unit);
+    auto* w = new juce::AlertWindow (sp.name, unit.isNotEmpty() ? "A value in " + unit + ", from " + slider.getTextFromValue (slider.getMinimum()) + " to " + slider.getTextFromValue (slider.getMaximum())
+                                                                : "From " + slider.getTextFromValue (slider.getMinimum()) + " to " + slider.getTextFromValue (slider.getMaximum()),
+                                     juce::MessageBoxIconType::NoIcon);
+    w->addTextEditor ("value", slider.getTextFromValue (slider.getValue()));
+    w->addButton ("Set", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    // The window can outlive the knob (the plug-in window closes while it is up), so it holds a safe pointer.
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<ParamKnob> (this), w] (int result)
+    {
+        if (result != 1 || safe == nullptr)
+            return;
+        const auto text = w->getTextEditorContents ("value").trim();
+        if (text.isEmpty() || ! text.containsAnyOf ("0123456789"))
+            return;   // nothing that reads as a number: the knob stays where it is
+        const double typed = safe->slider.getValueFromText (text);
+        if (std::isfinite (typed))
+            safe->setValueAsGesture (typed);
+    }), true);
+}
+
 void ParamKnob::setCaption (const juce::String& text)
 {
     captionOverride = text;
     updateCaption();
+}
+
+// What the pointer says about this knob, in place of the parameter's own description.
+void ParamKnob::setTip (const juce::String& text)
+{
+    baseTip = text;
+    updateTooltip();
 }
 
 void ParamKnob::setLarge (bool isLarge)
@@ -683,6 +740,15 @@ void StacksKeyboard::shiftOctave (int delta)
     repaint();
 }
 
+// Notes held from the computer keys or the mouse end only when a later key or mouse event arrives.
+// When none can (the window lost the keys, or is closing) they are ended here.
+void StacksKeyboard::releaseHeld()
+{
+    clearKeyMappings();   // lets go of everything the computer keys (and the mouse) are holding
+    mapComputerKeys();
+    repaint();
+}
+
 void StacksKeyboard::showKeysFrom (std::function<bool (int)> isDown)
 {
     engineHasDown = std::move (isDown);
@@ -691,6 +757,10 @@ void StacksKeyboard::showKeysFrom (std::function<bool (int)> isDown)
 
 void StacksKeyboard::refreshKeysDown()
 {
+    // A menu or a dialog over the window takes the key-up that would end a held note (hold A, right-click
+    // a knob, let go). While one is up the keys are read directly, so the note ends when the key does.
+    if (isCurrentlyBlockedByAnotherModalComponent())
+        juce::MidiKeyboardComponent::keyStateChanged (false);
     if (! engineHasDown)
         return;
     for (int n = 0; n < 128; ++n)

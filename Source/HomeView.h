@@ -57,6 +57,8 @@ public:
     void growMore()                            { grow(); }
     void makeItA (const juce::String& shape);  // "pluck" or "pad"
     ParamKnob* dial (int paramIndex);          // one of the big dials (or Life Speed), by its parameter
+    void addToMix (int generation, int candidate) { tree.selectForCheck (generation, candidate); }   // as the + on a block
+    int mixCount() const                          { return (int) tree.selection().size(); }
 
 private:
     class Tile;
@@ -92,6 +94,8 @@ private:
     bool starters = false;
     juce::uint32 lastScanMs = 0;
     bool scanWanted = true;
+    std::map<juce::String, std::pair<juce::int64, juce::String>> kindOfFile;   // path -> (when the file last changed, the kind written in it)
+    juce::String shownKind() const;       // the kind the batch in the lab was asked for ("Pad"), or none
     juce::String keptName;                // the sound just kept, lit in the list for a moment
     juce::uint32 keptAtMs = 0;
 

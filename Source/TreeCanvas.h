@@ -21,8 +21,9 @@ public:
 
     void refresh();                                            // nodes follow the lab state
     void centreOnNewest (bool animate);                        // the newest column in view
-    std::vector<std::pair<int, int>> selection() const         { return { mix.begin(), mix.end() }; }   // (generation, candidate)
+    std::vector<std::pair<int, int>> selection() const         { dropStaleSelection(); return { mix.begin(), mix.end() }; }   // (generation, candidate)
     void clearSelection();
+    void selectForCheck (int generation, int candidate)        { dropStaleSelection(); mix.insert ({ generation, candidate }); }   // the checks: as the + on a block does
     std::function<void()> onSelectionChanged;
 
     void paint (juce::Graphics&) override;
@@ -61,6 +62,7 @@ private:
     juce::Point<float> toScreen (juce::Point<float> world) const;
     juce::Rectangle<float> faceOf (const Node&) const;        // screen rectangle of the front face
     bool isSelected (const Node& n) const                      { return mix.count ({ n.gen, n.cand }) > 0; }
+    void dropStaleSelection() const;                           // the mix names places in the tree: a replaced tree empties it
     void toggleSelected (const Node&);
     void hear (const Node&);
     int nodeAt (int gen, int cand) const;
@@ -69,7 +71,8 @@ private:
     std::vector<Node> nodes;
     std::vector<Column> columns;
     std::vector<std::unique_ptr<NodeComp>> comps;
-    std::set<std::pair<int, int>> mix;
+    mutable std::set<std::pair<int, int>> mix;
+    mutable int mixTreeSerial = -1;                            // the tree (LabState::treeSerial) the mix was picked in
     juce::Point<float> pan, panTarget;                         // world point at the canvas's top-left
     float zoom, defaultZoom;
     bool dragging = false, animatingPan = false;

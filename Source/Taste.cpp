@@ -77,8 +77,9 @@ std::vector<TasteRating> readRatingLogs (const juce::File& folder)
             auto* o = v.getDynamicObject();
             if (o == nullptr) continue;
             const bool legacy = ! o->hasProperty ("scale");
+            if ((int) o->getProperty ("verdict") <= 0) continue;   // a "seen" line (before the old scale is read: it would turn 0 into a 1)
             const int verdict = verdictOnFiveScale ((int) o->getProperty ("verdict"), legacy);
-            if (verdict <= 0) continue;   // a "seen" line
+            if (verdict <= 0) continue;
             auto patch = Patch::fromVar (o->getProperty ("patch"));
             if (! patch) continue;
             TasteRating r;

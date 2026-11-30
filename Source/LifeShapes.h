@@ -112,6 +112,7 @@ private:
         Osc();
         // the audio thread's
         const TableRef* table = nullptr;
+        int frames = 0;                       // of that table, as it was when the ring took it
         uint32_t serial = 0;
         const Shape* held[kRing] {};          // slot i carries keyframe key[i] (always i more than a multiple of kRing), or nothing
         uint32_t key[kRing] {};
