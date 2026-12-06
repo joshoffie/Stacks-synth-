@@ -137,7 +137,7 @@ private:
     juce::Slider variation;
     juce::ToggleButton designWavesToggle { "Design wavetables" };
     juce::TextButton savePresetButton;
-    juce::TextButton newBatchButton { "Generate" }, evolveButton { "Evolve" }, backButton { "<" }, fromAudioButton { "From audio" };
+    juce::TextButton newBatchButton { "Generate" }, evolveButton { "Evolve" }, backButton { "Back" }, fromAudioButton { "From audio" };
     juce::TextButton clearButton { "Clear" };              // wipe the Lab
     std::unique_ptr<juce::FileChooser> audioChooser;
     juce::TextButton gardenTab { "STACKS" }, treeTab { "HISTORY" }, ideasTab { "LIST" }, libraryTab { "LIBRARY" }, explainTab { "EXPLAIN" };

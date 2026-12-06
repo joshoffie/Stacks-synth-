@@ -83,9 +83,14 @@ void TunerView::timerCallback()
     for (float v : window) sumSq += (double) v * v;
     const float rms = (float) std::sqrt (sumSq / kWindow);
     const int played = processor.lastPlayedNote();
-    const bool wasHearing = hearing;
+    const bool wasHearing = hearing, wasChord = chord;
+    int down = 0;
+    for (int n = 0; n < 128 && down < 2; ++n) down += processor.keyIsDown (n) ? 1 : 0;
+    chord = down > 1;
 
-    if (rms < 0.004f || played < 0)
+    // A tuner measures one note. With a chord held it hears the root and compared it with the last
+    // key pressed: a C major chord read "E4 -399 cents flat".
+    if (rms < 0.004f || played < 0 || chord)
     {
         hearing = false;
         recent.clear();
@@ -121,7 +126,7 @@ void TunerView::timerCallback()
 
     const bool flashing = juce::Time::getMillisecondCounterHiRes() < flashUntil;
     if (! flashing && flash.isNotEmpty()) flash.clear();
-    if (hearing || wasHearing || flashing || flash.isNotEmpty())
+    if (hearing || wasHearing || chord != wasChord || flashing || flash.isNotEmpty())
         repaint();
 }
 
@@ -151,7 +156,7 @@ void TunerView::paint (juce::Graphics& g)
     g.setColour (colour);
     g.setFont (StacksLookAndFeel::font (12.0f, true));
     g.drawText (hearing ? (cents >= 0.0f ? "+" : "") + juce::String ((int) std::round (cents)) + juce::String::fromUTF8 (" \xc2\xa2 ") + (inTune ? "in tune" : cents > 0 ? "sharp" : "flat")
-                        : juce::String ("hold a note"),
+                        : juce::String (chord ? "one note at a time" : "hold a note"),
                 top, juce::Justification::centredLeft, false);
 
     // Needle: -50 .. +50 cents

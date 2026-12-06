@@ -305,6 +305,30 @@ float parseParamText (const ParamSpec& s, const juce::String& text)
 }
 
 // Whether a text starts as a number does ("1200 Hz", "-6", ".5"); a word ("open") does not.
+// Inside a section titled OSC A every knob is A's, inside DELAY every knob is the delay's: the
+// caption drops the section's own word ("A Morph" -> "Morph", "Dist Drive" -> "Drive", "LFO1 Rate"
+// -> "Rate", "F Attack" -> "Attack"), and spells out the few short forms that are left.
+juce::String shortName (const ParamSpec& s)
+{
+    const juce::String name (s.name), group (s.group);
+    const auto first = name.upToFirstOccurrenceOf (" ", false, false);
+    const auto rest = name.fromFirstOccurrenceOf (" ", false, false).trim();
+    if (rest.isEmpty() || group == "GRAIN" || group == "VOICE" || group == "MOD MATRIX")
+        return name;   // the grain knobs sit in the SAMPLE section; "Uni Morph" alone would be ambiguous
+    const auto f = first.toLowerCase();
+    const auto g = group.toLowerCase();
+    const bool ownWord = f == g.upToFirstOccurrenceOf (" ", false, false)
+                      || (g.startsWith ("osc ") && f == g.getLastCharacters (1))
+                      || (g.startsWith ("lfo ") && f == "lfo" + g.getLastCharacters (1))
+                      || (g == "filter env" && f == "f") || (g == "distortion" && f == "dist") || (g == "compressor" && f == "comp");
+    if (! ownWord)
+        return name;
+    if (rest == "FB")   return "Feedback";
+    if (rest == "Sat")  return "Saturation";
+    if (rest == "Damp") return "Damping";
+    return rest;
+}
+
 bool readsAsNumber (const juce::String& text)
 {
     const auto t = text.trim();

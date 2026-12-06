@@ -435,12 +435,18 @@ void LabPanel::resized()
     variation.setBounds (varRow);
     r.removeFromTop (6);
 
+    // Generate is hidden (fresh batches start on the Simple screen): the row is laid out without it,
+    // so no gap is left where it was.
     auto buttons = r.removeFromTop (26);
-    backButton.setBounds (buttons.removeFromLeft (26));
+    backButton.setBounds (buttons.removeFromLeft (52));
     buttons.removeFromLeft (5);
-    const int bw = (buttons.getWidth() - 3 * 5) / 4;
-    newBatchButton.setBounds (buttons.removeFromLeft (bw));
-    buttons.removeFromLeft (5);
+    const int shown = newBatchButton.isVisible() ? 4 : 3;
+    const int bw = (buttons.getWidth() - (shown - 1) * 5) / shown;
+    if (newBatchButton.isVisible())
+    {
+        newBatchButton.setBounds (buttons.removeFromLeft (bw));
+        buttons.removeFromLeft (5);
+    }
     evolveButton.setBounds (buttons.removeFromLeft (bw));
     buttons.removeFromLeft (5);
     fromAudioButton.setBounds (buttons.removeFromLeft (bw));

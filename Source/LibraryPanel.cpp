@@ -400,22 +400,23 @@ void LibraryPanel::paint (juce::Graphics&) {}
 
 void LibraryPanel::resized()
 {
+    // Two rows: where you are (the folder's whole name, never cut short), then what you can do.
     auto r = getLocalBounds();
     auto top = r.removeFromTop (24);
     upButton.setBounds (top.removeFromLeft (28));
-    top.removeFromLeft (4);
-    revealButton.setBounds (top.removeFromRight (56));
-    top.removeFromRight (4);
-    newFolderButton.setBounds (top.removeFromRight (86));
-    top.removeFromRight (4);
-    saveHereButton.setBounds (top.removeFromRight (78));
-    top.removeFromRight (4);
-    favouritesOnly.setBounds (top.removeFromRight (28));
-    top.removeFromRight (4);
-    playOnClick.setBounds (top.removeFromRight (40));
+    top.removeFromLeft (6);
+    revealButton.setBounds (top.removeFromRight (104));
     top.removeFromRight (4);
     pathLabel.setBounds (top);
     r.removeFromTop (4);
+    auto actions = r.removeFromTop (24);
+    playOnClick.setBounds (actions.removeFromLeft (48));
+    actions.removeFromLeft (4);
+    favouritesOnly.setBounds (actions.removeFromLeft (30));
+    newFolderButton.setBounds (actions.removeFromRight (88));
+    actions.removeFromRight (4);
+    saveHereButton.setBounds (actions.removeFromRight (84));
+    r.removeFromTop (6);
     if (! tagButtons.empty())
     {
         auto chips = r.removeFromTop (20);

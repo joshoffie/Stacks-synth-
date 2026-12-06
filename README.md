@@ -122,7 +122,7 @@ and its knob sits beside what it is wired to.
    cloud of detuned moving copies for width), **Tape** (wow, flutter,
    saturation, hiss), delay and a reverb with Room, Plate, Hall, Shimmer and
    **Lush** types. Drag a card by its title strip to change the signal flow;
-   the switch on each link takes that effect in or out of the chain. The
+   the circle at the start of each card's title (and the switch on the link into it) takes that effect in or out of the chain. The
    order and switches are saved with the sound and with the project.
 6. **SPACE** — effects. Core knobs on the panel, the rest behind each
    section's **more** button:
@@ -461,6 +461,14 @@ streams canned JSON in awkward chunks.
 ```bash
 cmake --build build.nosync --target StacksTests && ./build.nosync/StacksTests_artefacts/Release/StacksTests
 ```
+
+`StacksTests --retouch taste <ratings folder> [--dry-run]` applies a player's
+ratings to the factory the way every new sound gets them (`Source/Taste.h`):
+traits the trash shares are nudged away, one sound in three of a kind is
+given a trait the whoa ones share, and a factory sound rated 4 or 5 is left as
+it is. A velocity connection it removes leaves what it gave a typical note in
+the knob, so the sound does not get darker or quieter. Run `--level` on what
+it changed afterwards.
 
 What needs a whole processor or the real window is checked by `StacksUiKit`
 (`--simple-check`, `--marker-check`, `--keys-check`, `--freeze-check`,

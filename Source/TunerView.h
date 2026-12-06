@@ -30,6 +30,7 @@ private:
     float cents = 0.0f;                 // shown
     int note = -1;                      // MIDI note the reading is relative to
     bool hearing = false;               // a note is sounding and the pitch is clear
+    bool chord = false;                 // more than one key is down: there is no one note to measure against
     juce::String flash;                 // what Auto-tune just did
     double flashUntil = 0.0;
 };

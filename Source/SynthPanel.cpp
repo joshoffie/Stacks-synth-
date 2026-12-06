@@ -629,7 +629,7 @@ int SynthPanel::Section::naturalHeight() const
 //==============================================================================
 // One row of cards, drawn with its caption band. The whole container is
 // scaled to fit the panel.
-class SynthPanel::RowContainer : public juce::Component
+class SynthPanel::RowContainer : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     RowContainer (SynthPanel& p, Row& r) : panel (p), row (r) {}
@@ -659,9 +659,21 @@ public:
             const bool off = e >= 0 && panel.apvts.getRawParameterValue (paramId (fxOnParam (e)))->load() < 0.5f;
             if (off) g.setOpacity (0.45f);
             StacksLookAndFeel::drawCard (g, b);
+            auto titleArea = section->bounds.withHeight (kTitleH).reduced (kPad + 2, 0).withTrimmedTop (2);
+            if (e >= 0)
+            {
+                // the effect's own on/off switch, at the start of its title
+                g.setOpacity (1.0f);
+                const auto power = powerRect (i);
+                g.setColour (off ? colours::muted : section->colour);
+                g.drawEllipse (power.reduced (0.5f), 1.2f);
+                if (! off) g.fillEllipse (power.reduced (2.5f));
+                if (off) g.setOpacity (0.45f);
+                titleArea.removeFromLeft ((int) power.getWidth() + 5);
+            }
             g.setColour (section->colour);
             g.setFont (StacksLookAndFeel::font (9.5f, true).withExtraKerningFactor (0.1f));
-            g.drawText (section->title, section->bounds.withHeight (kTitleH).reduced (kPad + 2, 0).withTrimmedTop (2), juce::Justification::centredLeft);
+            g.drawText (section->title, titleArea, juce::Justification::centredLeft);
             if (isEffects() && e >= 0)
             {
                 // a grip in the title strip: this card can be dragged
@@ -733,6 +745,14 @@ public:
         }
     }
 
+    // Card i's on/off switch: a small circle at the start of its title strip. Every effect has one, the
+    // first in the chain included (the switches on the links only reach the card after each link).
+    juce::Rectangle<float> powerRect (int i) const
+    {
+        const auto& b = row.sections[(size_t) i]->bounds;
+        return { (float) (b.getX() + kPad + 2), (float) b.getY() + 4.0f, 10.0f, 10.0f };
+    }
+
     // The gap between card i and card i+1, over the whole row height.
     juce::Rectangle<float> linkRect (int i) const
     {
@@ -753,6 +773,12 @@ public:
     {
         dragIndex = -1; dragging = false;
         if (! isEffects()) return;
+        for (int i = 0; i < (int) row.sections.size(); ++i)
+            if (const int fx = SynthPanel::effectIndexFor (row.sections[(size_t) i]->title); fx >= 0 && powerRect (i).expanded (3.0f).contains (e.position))
+            {
+                panel.toggleEffect (fx);
+                return;
+            }
         // a link's switch: in or out of the chain
         for (int i = 0; i + 1 < (int) row.sections.size(); ++i)
             if (linkRect (i).expanded (2.0f, 0.0f).contains (e.position))
@@ -799,9 +825,15 @@ public:
     void mouseMove (const juce::MouseEvent& e) override
     {
         if (! isEffects()) return;
-        bool overStrip = false, overLink = false;
+        bool overStrip = false, overLink = false, overPower = false;
         for (int i = 0; i < (int) row.sections.size(); ++i)
-            if (row.sections[(size_t) i]->bounds.withHeight (kTitleH).contains (e.getPosition()) && SynthPanel::effectIndexFor (row.sections[(size_t) i]->title) >= 0) overStrip = true;
+        {
+            if (SynthPanel::effectIndexFor (row.sections[(size_t) i]->title) < 0) continue;
+            if (powerRect (i).expanded (3.0f).contains (e.position)) overPower = true;
+            else if (row.sections[(size_t) i]->bounds.withHeight (kTitleH).contains (e.getPosition())) overStrip = true;
+        }
+        setTooltip (overPower ? "Switch this effect on or off" : overStrip ? "Drag to move this effect in the chain" : juce::String());
+        if (overPower) { setMouseCursor (juce::MouseCursor::PointingHandCursor); return; }
         for (int i = 0; i + 1 < (int) row.sections.size(); ++i)
             if (linkRect (i).contains (e.position)) overLink = true;
         setMouseCursor (overStrip ? juce::MouseCursor::DraggingHandCursor : overLink ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);

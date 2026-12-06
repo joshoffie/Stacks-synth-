@@ -68,7 +68,7 @@
     "fenv_release": 0.3,
     "aenv_attack": 0.01,
     "aenv_decay": 0.1,
-    "aenv_sustain": 0.0,
+    "aenv_sustain": 0.3,
     "aenv_release": 0.5,
     "menv_attack": 0.005,
     "menv_decay": 0.3,

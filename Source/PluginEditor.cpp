@@ -678,6 +678,7 @@ void StacksAudioProcessorEditor::setHome (bool home)
     homeView.setVisible (home);
     synthPanel.setVisible (! home);
     labPanel.setVisible (! home);
+    lifeButton.setVisible (! home);   // Simple has Life, its speed and Freeze in its own panel: one of each on screen
     simpleButton.setToggleState (home, juce::dontSendNotification);
     advancedButton.setToggleState (! home, juce::dontSendNotification);
     resized();

@@ -52,6 +52,7 @@ const juce::StringArray& reverbTypeNames();
 bool isAdvancedParam (const char* id);
 float parseParamText (const ParamSpec&, const juce::String& text);   // "1.2k", "12ms", "0,5", "50%", "-6dB": the value in the parameter's own unit
 bool readsAsNumber (const juce::String& text);                       // starts as a number does
+juce::String shortName (const ParamSpec&);                           // the caption under a control inside its own section: "Morph" in OSC A, "Feedback" in DELAY (hosts keep the full name)
 
 // Modulation: kNumModSlots connections of source -> target x amount. Targets are
 // a few virtual ones (pitch, amp, pan) followed by every float parameter.

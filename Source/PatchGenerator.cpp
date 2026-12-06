@@ -1652,6 +1652,13 @@ void enrichPatch (Patch& p, juce::int64 seed)
     if (! perc && p.get (P::aenv_release) < 0.05f)
         p.set (P::aenv_release, uni (0.1f, 0.25f));
 
+    // 5c. A lead sounds for as long as its key is held. Every lead the tuning sessions rated 4 or 5
+    // holds at a quiet sustain of 0.1 to 0.2; the ones at exactly 0 went silent under a held key (a
+    // "screaming" lead that lasted 80 ms). A stab is meant to stop.
+    const bool stab = p.name.containsIgnoreCase ("stab") || p.description.containsIgnoreCase ("stab");
+    if (lead && ! stab && p.get (P::aenv_sustain) < 0.08f)
+        p.set (P::aenv_sustain, uni (0.1f, 0.2f));
+
     // 6. A space that fits the kind.
     const float rev = p.get (P::reverb_mix), del = p.get (P::delay_mix), cho = p.get (P::chorus_mix);
     if (pad)

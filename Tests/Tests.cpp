@@ -2777,6 +2777,79 @@ static int retouchFactory (bool guards, bool dryRun)
     return 0;
 }
 
+// `--retouch taste <ratings folder> [--dry-run]`: what a player's ratings say, applied to the factory
+// the way every new sound gets it (Taste.h): traits the trash shares are nudged away by the smallest
+// change that removes them, and one sound in three of a kind is given one favoured trait it lacks.
+// A factory sound the player rated 4 or 5 is left exactly as it is: it is the evidence, not a candidate.
+static int retouchTaste (const juce::File& ratings, bool dryRun)
+{
+    const auto factory = juce::File (__FILE__).getParentDirectory().getParentDirectory().getChildFile ("Factory");
+    const auto profile = TasteProfile::fromFolder (ratings);
+    if (profile.isEmpty()) { std::printf ("no taste in %s: nothing to apply\n", ratings.getFullPathName().toRawUTF8()); return 2; }
+    std::printf ("%s\n", profile.summary().toRawUTF8());
+    std::map<juce::String, int> liked;   // the latest verdict per sound name (the first rig's 1 / 2 / 3 read as 1 / 3 / 5)
+    auto logs = ratings.findChildFiles (juce::File::findFiles, false, "*.jsonl");
+    logs.sort();
+    for (const auto& log : logs)
+    {
+        juce::StringArray lines;
+        lines.addLines (log.loadFileAsString());
+        for (const auto& line : lines)
+        {
+            const auto v = juce::JSON::parse (line);
+            auto* o = v.getDynamicObject();
+            if (o == nullptr) continue;
+            int verdict = (int) o->getProperty ("verdict");
+            if (verdict <= 0) continue;
+            if (! o->hasProperty ("scale")) verdict = verdict == 2 ? 3 : verdict == 3 ? 5 : verdict;
+            if (auto* patch = o->getProperty ("patch").getDynamicObject())
+                liked[patch->getProperty ("name").toString().trim().toLowerCase()] = verdict;
+        }
+    }
+    int changed = 0, kept = 0, seen = 0;
+    auto files = factory.findChildFiles (juce::File::findFiles, true, "*.json");
+    files.sort();
+    for (const auto& file : files)
+    {
+        auto p = Patch::fromJson (file.loadFileAsString());
+        if (! p) continue;
+        ++seen;
+        if (const auto it = liked.find (p->name.trim().toLowerCase()); it != liked.end() && it->second >= 4) { ++kept; continue; }
+        const auto seed = (juce::int64) file.getFileName().hashCode64();
+        const auto avoidedBefore = profile.avoidedTraitsIn (*p);
+        const auto featuresBefore = tasteFeatures (*p);
+        const Patch was = *p;
+        const int left = steerAwayFromAvoided (*p, profile, seed);
+        // A velocity connection taken away also took away what it gave an ordinary note: the brightness
+        // (or whatever it moved) at a typical velocity. That much is put into the knob itself, so the
+        // sound stays where it was and only stops depending on how hard a key is struck.
+        for (int slot = 0; slot < kNumModSlots; ++slot)
+        {
+            if ((int) was.get (modSourceParam (slot)) != SrcVelocity) continue;
+            const int target = (int) was.get (modDestParam (slot));
+            const bool gone = (int) p->get (modSourceParam (slot)) != SrcVelocity || (int) p->get (modDestParam (slot)) != target;
+            const int param = modTargetParamIndex (target);
+            if (! gone || param < 0) continue;
+            const auto& range = paramRange (param);
+            const float norm = juce::jlimit (0.0f, 1.0f, range.convertTo0to1 (juce::jlimit (range.start, range.end, p->get ((P) param))) + was.get (modAmountParam (slot)) * 0.8f);
+            p->set (param, range.convertFrom0to1 (norm));
+        }
+        const bool leaned = leanTowardFavoured (*p, profile, seed ^ 0x2545F4914F6CDD1DLL);
+        keepPatchInTune (*p);
+        if (p->sameValuesAs (was)) continue;
+        juce::StringArray gained;
+        for (const auto& f : tasteFeatures (*p)) if (! featuresBefore.contains (f)) gained.add (f);
+        std::printf ("  %-26s %-8s %s%s%s\n", p->name.toRawUTF8(), p->category.toRawUTF8(),
+                     avoidedBefore.isEmpty() ? "" : ("away from " + avoidedBefore.joinIntoString (", ")).toRawUTF8(),
+                     leaned ? ("   given " + gained.joinIntoString (", ")).toRawUTF8() : "",
+                     left > 0 ? "   (still carries one)" : "");
+        if (! dryRun) file.replaceWithText (p->toJson());
+        ++changed;
+    }
+    std::printf ("%s %d of %d presets; %d rated 4 or 5 left as they are\n", dryRun ? "would retouch" : "retouched", changed, seen, kept);
+    return 0;
+}
+
 //==============================================================================
 static void testQuickTweak()
 {
@@ -3628,6 +3701,13 @@ static void testAuditFixes()
     CHECK_NEAR (parseParamText (spec (P::dist_drive), "-6dB"), -6.0, 1.0e-6);
     CHECK (readsAsNumber ("12 kHz") && readsAsNumber ("-3") && readsAsNumber (".5") && ! readsAsNumber ("open") && ! readsAsNumber (""));
 
+    // Captions inside a section drop the section's own word; hosts keep the full name.
+    CHECK (shortName (spec (P::oscA_morph)) == "Morph" && shortName (spec (P::oscC_warp_amt)) == "Warp Amt");
+    CHECK (shortName (spec (P::dist_drive)) == "Drive" && shortName (spec (P::delay_feedback)) == "Feedback" && shortName (spec (P::tape_sat)) == "Saturation");
+    CHECK (shortName (spec (P::lfo3_rate)) == "Rate" && shortName (spec (P::fenv_attack)) == "Attack" && shortName (spec (P::comp_mix)) == "Mix");
+    CHECK (shortName (spec (P::grain_size)) == "Grain Size" && shortName (spec (P::filter_cutoff)) == "Cutoff" && shortName (spec (P::reverb_damp)) == "Damping");
+    CHECK (juce::String (spec (P::oscA_morph).name) == "A Morph");
+
     // Patch JSON read loosely, as a model without the grammar or a hand edit writes it.
     {
         Patch p;
@@ -3794,6 +3874,8 @@ int main (int argc, char** argv)
     }
     if (argc > 2 && (juce::String (argv[1]) == "--song" || juce::String (argv[1]) == "--recreate"))
         return audioMode (argv[1], juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[2])), argc > 3 && juce::String (argv[3]) == "nomodel");
+    if (argc > 3 && juce::String (argv[1]) == "--retouch" && juce::String (argv[2]) == "taste")
+        return retouchTaste (juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[3])), argc > 4 && juce::String (argv[4]) == "--dry-run");
     if (argc > 1 && juce::String (argv[1]) == "--retouch")
         return retouchFactory (argc > 2 && juce::String (argv[2]) == "guards", argc > 3 && juce::String (argv[3]) == "--dry-run");
     if (argc > 1 && juce::String (argv[1]) == "--factory")

@@ -157,7 +157,7 @@ private:
 ParamKnob::ParamKnob (juce::AudioProcessorValueTreeState& apvts, const ParamSpec& spec, bool isCompact)
     : paramIndex (paramIndexForId (spec.id)), compact (isCompact), state (apvts)
 {
-    label.setText (spec.name, juce::dontSendNotification);
+    label.setText (shortName (spec), juce::dontSendNotification);   // the section says whose it is
     label.setJustificationType (juce::Justification::centred);
     label.setFont (StacksLookAndFeel::font (11.0f));
     label.setColour (juce::Label::textColourId, colours::muted);
@@ -406,7 +406,7 @@ void ParamKnob::updateCaption()
     }
     else
     {
-        label.setText (captionOverride.isNotEmpty() ? captionOverride : juce::String (s.name), juce::dontSendNotification);
+        label.setText (captionOverride.isNotEmpty() ? captionOverride : shortName (s), juce::dontSendNotification);   // the section says whose it is
         colour = movedByLife ? colours::life : large ? colours::text : colours::muted;   // Life's colour on the name of everything it is moving
     }
     label.setColour (juce::Label::textColourId, isEnabled() ? colour : colour.withAlpha (0.35f));
@@ -657,7 +657,7 @@ void ParamKnob::paint (juce::Graphics& g)
 //==============================================================================
 ParamChoice::ParamChoice (juce::AudioProcessorValueTreeState& apvts, const ParamSpec& spec)
 {
-    label.setText (spec.name, juce::dontSendNotification);
+    label.setText (shortName (spec), juce::dontSendNotification);   // the section says whose it is
     label.setJustificationType (juce::Justification::centred);
     label.setFont (StacksLookAndFeel::font (11.0f));
     label.setColour (juce::Label::textColourId, colours::muted);
