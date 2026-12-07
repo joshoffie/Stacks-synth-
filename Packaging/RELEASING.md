@@ -49,7 +49,21 @@ Everything here runs on your Mac. Friends only ever receive the `.pkg` file.
    Packaging/notarize.sh dist/Cuttlefish-<version>.pkg dist/Cuttlefish-<version>-update.pkg
    ```
 
-3. **Send the right file.** First-timers get the full installer; everyone who
+3. **Test the update before sending it.** This installs nothing on your Mac:
+
+   ```bash
+   Packaging/test-update.sh dist/Cuttlefish-<version>-update.pkg dist/Stacks-0.1.3-update.pkg
+   ```
+
+   It checks the signature and notarisation as Gatekeeper will, every file
+   the package installs and where, runs the install scripts on a stand-in
+   disk with the older version installed beside other plug-ins, and runs the
+   older app and then the new one in a test home with a copy of your library
+   under the old names: every file must come through renamed and unchanged,
+   and nothing may crash. The second argument is any older package (a copy
+   of what the friend has is best). It must end with `UPDATE TEST PASSED`.
+
+4. **Send the right file.** First-timers get the full installer; everyone who
    already has Cuttlefish gets the update. Upload to Drive, Dropbox or similar and
    share the link.
 

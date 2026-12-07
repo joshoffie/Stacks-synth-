@@ -2285,6 +2285,92 @@ static int auditCheck()
     return failures == 0 ? 0 : 1;
 }
 
+// `--state-check <file>`: a plug-in state saved by any earlier build (the standalone app keeps one in its
+// settings file, as "filterState"; a raw state file works too) loaded into this build: every setting it
+// holds comes back, and the sound plays.
+static int stateCheck (const juce::File& file)
+{
+    using namespace stacks;
+    if (juce::SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty())
+    {
+        std::printf ("set CFFIXED_USER_HOME to an empty folder first\n");
+        return 2;
+    }
+    int failures = 0;
+    auto check = [&] (bool ok, const juce::String& what) { std::printf ("  %s  %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8()); if (! ok) ++failures; };
+    juce::MemoryBlock state;
+    if (auto xml = juce::XmlDocument::parse (file))
+    {
+        for (auto* v : xml->getChildWithTagNameIterator ("VALUE"))
+            if (v->getStringAttribute ("name") == "filterState")
+                state.fromBase64Encoding (v->getStringAttribute ("val"));
+    }
+    if (state.getSize() == 0)
+        file.loadFileAsData (state);
+    check (state.getSize() > 0, "a saved state was found (" + juce::String ((int) state.getSize()) + " bytes)");
+    auto saved = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+    check (saved != nullptr, "it is a plug-in state this build can read");
+    if (saved == nullptr) { std::printf ("STATE CHECK FAILED\n"); return 1; }
+
+    std::map<juce::String, double> values;
+    std::function<void (const juce::XmlElement&)> collect = [&] (const juce::XmlElement& e)
+    {
+        if (e.hasTagName ("PARAM")) values[e.getStringAttribute ("id")] = e.getDoubleAttribute ("value");
+        for (auto* c : e.getChildIterator()) collect (*c);
+    };
+    collect (*saved);
+    std::printf ("     root <%s>, %d settings%s\n", saved->getTagName().toRawUTF8(), (int) values.size(), saved->hasAttribute ("targets") ? "" : ", from a build before targets were marked");
+
+    auto p = std::make_unique<StacksAudioProcessor>();
+    p->prepareToPlay (48000.0, 512);
+    p->setStateInformation (state.getData(), (int) state.getSize());
+    int same = 0, differ = 0, unknown = 0;
+    for (const auto& [id, v] : values)
+    {
+        const int index = paramIndexForId (id);
+        if (index < 0) { ++unknown; continue; }
+        const auto& s = paramSpecs()[(size_t) index];
+        const float now = p->apvts.getRawParameterValue (id)->load();
+        const float expected = juce::jlimit (s.min, s.kind == ParamKind::Choice ? (float) (s.choices().size() - 1) : s.max, (float) v);
+        if (std::abs (now - expected) <= 1.0e-3f * juce::jmax (1.0f, std::abs (expected))) ++same;
+        else { ++differ; std::printf ("     %s: saved %g, now %g\n", id.toRawUTF8(), v, (double) now); }
+    }
+    check (differ == 0 && unknown == 0, juce::String (same) + " settings came back as saved, " + juce::String (differ) + " differ, " + juce::String (unknown) + " unknown to this build");
+    int missing = 0;
+    for (const auto& sp : paramSpecs())
+        if (values.find (sp.id) == values.end())
+        {
+            ++missing;
+            const float now = p->apvts.getRawParameterValue (sp.id)->load();
+            if (std::abs (now - sp.def) > 1.0e-3f * juce::jmax (1.0f, std::abs (sp.def))) { std::printf ("     %s (new since): %g, not its default %g\n", sp.id, (double) now, (double) sp.def); ++failures; }
+        }
+    check (true, juce::String (missing) + " settings added since that build start at their defaults");
+
+    juce::AudioBuffer<float> buffer (2, 512);
+    double sum = 0.0; bool finite = true;
+    for (int b = 0; b < 200; ++b)
+    {
+        juce::MidiBuffer midi;
+        if (b == 0) midi.addEvent (juce::MidiMessage::noteOn (1, 60, 0.8f), 0);
+        if (b == 120) midi.addEvent (juce::MidiMessage::noteOff (1, 60), 0);
+        buffer.clear();
+        p->processBlock (buffer, midi);
+        for (int c = 0; c < 2; ++c) for (int i = 0; i < 512; ++i) { const float x = buffer.getSample (c, i); finite = finite && std::isfinite (x); sum += (double) x * x; }
+    }
+    const double rms = std::sqrt (sum / (200.0 * 512.0 * 2.0));
+    check (finite && rms > 1.0e-4, "it plays: a held note is audible and finite (rms " + juce::String (rms, 4) + ")");
+    juce::MemoryBlock again;
+    p->getStateInformation (again);
+    auto q = std::make_unique<StacksAudioProcessor>();
+    q->setStateInformation (again.getData(), (int) again.getSize());
+    bool round = true;
+    for (const auto& sp : paramSpecs()) round = round && std::abs (q->apvts.getRawParameterValue (sp.id)->load() - p->apvts.getRawParameterValue (sp.id)->load()) < 1.0e-4f;
+    check (round, "saved again by this build, it comes back the same");
+    p.reset(); q.reset();
+    std::printf ("%s\n", failures == 0 ? "STATE CHECK PASSED" : "STATE CHECK FAILED");
+    return failures == 0 ? 0 : 1;
+}
+
 int main (int argc, char** argv)
 {
     if (argc < 2 || (argc == 2 && juce::String (argv[1]) != "--smoke" && juce::String (argv[1]) != "--taste-check" && juce::String (argv[1]) != "--freeze-check" && juce::String (argv[1]) != "--keys-check" && juce::String (argv[1]) != "--marker-check" && juce::String (argv[1]) != "--wave-motion" && juce::String (argv[1]) != "--life-speed" && juce::String (argv[1]) != "--rename-check" && juce::String (argv[1]) != "--simple-check" && juce::String (argv[1]) != "--audit-check"))
@@ -2299,6 +2385,7 @@ int main (int argc, char** argv)
                      "       StacksUiKit --keys-check                         (the on-screen keys and the sound stay together; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --marker-check [folder for pictures] (everything Life is moving is drawn in Life's green, and nothing else; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --simple-check [folder for pictures] (the simple screen worked as a player works it; needs CFFIXED_USER_HOME set to an empty folder)\n"
+                     "       StacksUiKit --state-check <file>                 (a plug-in state saved by an earlier build, or a standalone app's settings file holding one, loads into this build whole; needs CFFIXED_USER_HOME)\n"
                      "       StacksUiKit --audit-check                        (the fixes of the whole-instrument audit that need a whole processor: saved states, undo, the library, imports, the lab; needs CFFIXED_USER_HOME set to an EMPTY folder)\n"
                      "       StacksUiKit --wave-motion [patch.json] [level] [seconds]                     (how smoothly a wave display follows a table Life is reshaping; needs CFFIXED_USER_HOME too)\n"
                      "       StacksUiKit --life-knobs <patch.json> [level] [seconds]                      (where Life takes each of its knobs, and how fast LFO 1 and 2 really ran; needs CFFIXED_USER_HOME too)\n"
@@ -2333,6 +2420,8 @@ int main (int argc, char** argv)
         return renameCheck();
     if (juce::String (argv[1]) == "--audit-check")
         return auditCheck();
+    if (juce::String (argv[1]) == "--state-check" && argc > 2)
+        return stateCheck (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
     if (juce::String (argv[1]) == "--life-speed")
         return lifeSpeed (argc > 2 ? juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]) : juce::File(), argc > 3 ? juce::String (argv[3]).getIntValue() : 6,
                           argc > 4 ? juce::String (argv[4]).getIntValue() : 512);

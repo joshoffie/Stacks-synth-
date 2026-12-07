@@ -94,17 +94,31 @@ done
 echo "== component packages"
 # What each package does before it installs: the bundle a copy called Stacks left goes (it would answer
 # to the same plug-in codes), and the engine data's old folder is taken over under the new name.
-before_install() {   # $1 package, $2... the shell lines to run
+# The scripts work on the volume the installer is installing to ($3: "/" for the startup disk), so they
+# can be tried on a test folder first (Packaging/test-update.sh) and never reach past that volume.
+script() {   # $1 package, $2 preinstall or postinstall, $3... the shell lines to run
     scripts="$WORK/scripts-$1"
-    shift
+    name="$2"
+    shift 2
     mkdir -p "$scripts"
-    { echo '#!/bin/sh'; for line in "$@"; do echo "$line"; done; echo 'exit 0'; } > "$scripts/preinstall"
-    chmod 755 "$scripts/preinstall"
+    {
+        echo '#!/bin/sh'
+        echo 'T="${3%/}"   # the target volume without its trailing slash: "" for the startup disk'
+        for line in "$@"; do echo "$line"; done
+        echo 'exit 0'
+    } > "$scripts/$name"
+    chmod 755 "$scripts/$name"
 }
-before_install au     'rm -rf "/Library/Audio/Plug-Ins/Components/Stacks.component"'
-before_install vst3   'rm -rf "/Library/Audio/Plug-Ins/VST3/Stacks.vst3"'
-before_install app    'rm -rf "/Applications/Stacks.app"'
-before_install engine 'if [ -d "/Library/Application Support/Stacks" ] && [ ! -e "/Library/Application Support/Cuttlefish" ]; then mv "/Library/Application Support/Stacks" "/Library/Application Support/Cuttlefish"; fi'
+script au     preinstall  'rm -rf "$T/Library/Audio/Plug-Ins/Components/Stacks.component"'
+script vst3   preinstall  'rm -rf "$T/Library/Audio/Plug-Ins/VST3/Stacks.vst3"'
+script app    preinstall  'rm -rf "$T/Applications/Stacks.app"'
+script engine preinstall  'if [ -d "$T/Library/Application Support/Stacks" ] && [ ! -e "$T/Library/Application Support/Cuttlefish" ]; then mv "$T/Library/Application Support/Stacks" "$T/Library/Application Support/Cuttlefish"; fi'
+# After the Audio Unit lands: the receipts of the old name's packages are forgotten (their files are gone),
+# and the Audio Unit registry is restarted so hosts see the new bundle at once. Only on the startup disk.
+script au     postinstall 'if [ -z "$T" ]; then' \
+                          '  for id in com.hoffmanaudio.stacks.au com.hoffmanaudio.stacks.vst3 com.hoffmanaudio.stacks.app; do pkgutil --forget "$id" >/dev/null 2>&1 || true; done' \
+                          '  killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true' \
+                          'fi'
 
 pkgbuild --component "$STAGE/au/Cuttlefish.component" --install-location /Library/Audio/Plug-Ins/Components --scripts "$WORK/scripts-au" \
          --identifier com.hoffmanaudio.cuttlefish.au --version "$VERSION" "$WORK/pkgs/Cuttlefish-AU.pkg" >/dev/null
@@ -117,7 +131,7 @@ if [ "$UPDATE_ONLY" = 0 ]; then
              --identifier com.hoffmanaudio.cuttlefish.engine --version "$VERSION" "$WORK/pkgs/Cuttlefish-Engine.pkg" >/dev/null
 fi
 
-cp "$ROOT/Packaging/welcome-update.txt" "$STAGE/res/"
+sed "s/@VERSION@/$VERSION/g" "$ROOT/Packaging/welcome-update.txt" > "$STAGE/res/welcome-update.txt"
 
 # Two products from the same components: the full installer (first install,
 # carries the engine data) and the update (plug-ins and app only, a few MB).
