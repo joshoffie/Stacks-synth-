@@ -48,12 +48,14 @@ public:
 
     // For the checks: the sidebar follows the library by itself; these read and drive it directly.
     void rescanSounds();
-    int soundsListed() const;
-    juce::String soundListed (int row) const;
-    void pickListedSound (int row);
-    void showStarters (bool);
+    int soundsListed (bool builtIn = false) const;                 // the player's own sounds shown (or the built-in ones)
+    juce::String soundListed (int n, bool builtIn = false) const;  // the n-th of them, by file name
+    void pickListedSound (int n, bool builtIn = false);            // as a click on it
+    void showKind (const juce::String& kind);                      // the kind buttons above the list: "" = All
+    void playSound (const juce::File&);
     void keepThisSound();
     void pickKind (const juce::String& kind)   { pick (kind); }
+    void growFromListedFile (const juce::File& f) { growFromSound (f); }   // the checks: as "Start from a sound" in a tile's menu
     void growMore()                            { grow(); }
     void makeItA (const juce::String& shape);  // "pluck" or "pad"
     ParamKnob* dial (int paramIndex);          // one of the big dials (or Life Speed), by its parameter
@@ -68,6 +70,8 @@ private:
     void timerCallback() override;
     void refresh();
     void pick (const juce::String& kind);
+    void showKindMenu (const juce::String& kind, juce::Component& tile);   // start fresh, or start from a sound of that kind
+    void growFromSound (const juce::File&);                                // load it and grow five from it
     void grow();
     void layout();
     juce::Colour kindColour (const juce::String& kindOrCategory) const;
@@ -88,10 +92,10 @@ private:
 
     // ---- the left: my sounds ----------------------------------------------------
     juce::TextButton keepButton { "Keep this sound" };
-    juce::TextButton mineTab { "MINE" }, startersTab { "STARTERS" };
+    std::vector<std::unique_ptr<juce::TextButton>> kindButtons;   // All, Pad, Keys, ... above the list
+    juce::String shownKindFilter;                                 // the kind the list shows ("" = all)
     juce::Viewport soundsViewport;
     std::unique_ptr<SoundList> sounds;
-    bool starters = false;
     juce::uint32 lastScanMs = 0;
     bool scanWanted = true;
     std::map<juce::String, std::pair<juce::int64, juce::String>> kindOfFile;   // path -> (when the file last changed, the kind written in it)

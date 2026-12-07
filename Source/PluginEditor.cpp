@@ -322,7 +322,7 @@ void StacksAudioProcessorEditor::maybeStartTour()
                   { in (homeView, homeView.tourArea ("dials")), "Turn these to make it yours: brighter, more movement, more reverb or delay, louder." },
                   { in (homeView, homeView.tourArea ("shape")), "Pluck makes every note short. Pad makes it long and soft." },
                   { in (homeView, homeView.tourArea ("life")), "Life keeps the sound changing while you play. Freeze keeps what you find." },
-                  { in (homeView, homeView.tourArea ("keep")), "Keep this sound puts it in My sounds. It is here every time you come back." },
+                  { in (homeView, homeView.tourArea ("keep")), "Keep this sound puts it at the top of Your sounds, here every time you come back. The buttons above the list show one kind at a time." },
                   { whole (keyboard), "Play notes here, or use your own MIDI keyboard." },
                   { whole (advancedButton), "Advanced shows every knob of the same sound. Simple always brings you back here." },
                   { [this] { return undoButton.getBounds().getUnion (redoButton.getBounds()); }, "Undo and redo any change." },

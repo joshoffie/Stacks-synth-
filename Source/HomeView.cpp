@@ -144,14 +144,16 @@ void HomeView::paintTileFace (juce::Graphics& g, juce::Rectangle<float> r, juce:
 }
 
 //==============================================================================
-// The player's sounds as a plain list: a dot in the colour of its kind and its name. One click plays it.
+// Every sound in one list: headings ("YOUR SOUNDS", "PAD", ...), the sounds under them (a dot in the
+// colour of the kind and the name; one click plays it), and a muted line where a group is empty.
 class HomeView::SoundList : public juce::Component,
                             public juce::SettableTooltipClient
 {
 public:
-    struct Entry { juce::File file; juce::String name, kind; juce::Colour colour; };
+    enum class Row { sound, heading, note };
+    struct Entry { juce::File file; juce::String name, kind; juce::Colour colour; Row row = Row::sound; bool builtIn = false; };
 
-    explicit SoundList (HomeView& o) : owner (o) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    explicit SoundList (HomeView& o) : owner (o) {}
 
     void setEntries (std::vector<Entry> e, int width)
     {
@@ -176,8 +178,22 @@ public:
         {
             const auto& e = entries[(size_t) i];
             auto row = juce::Rectangle<int> (0, i * kSoundRow, getWidth(), kSoundRow).reduced (2, 1);
+            if (e.row == Row::heading)
+            {
+                g.setColour (e.colour);
+                g.setFont (StacksLookAndFeel::font (10.5f, true).withExtraKerningFactor (0.12f));
+                g.drawText (e.name.toUpperCase(), row.withTrimmedLeft (6).withTrimmedTop (8), juce::Justification::bottomLeft, true);
+                continue;
+            }
+            if (e.row == Row::note)
+            {
+                g.setColour (colours::muted);
+                g.setFont (StacksLookAndFeel::font (11.5f));
+                g.drawText (e.name, row.withTrimmedLeft (8), juce::Justification::centredLeft, true);
+                continue;
+            }
             const bool playing = e.file.getFullPathName() == loaded;
-            const bool kept = flashing && e.name == owner.keptName;
+            const bool kept = flashing && ! e.builtIn && e.file.getFileNameWithoutExtension() == owner.keptName;
             if (playing || kept || i == hover)
             {
                 g.setColour (kept ? colours::accent.withAlpha (0.28f) : playing ? colours::accentDim : colours::card.brighter (0.06f));
@@ -193,8 +209,15 @@ public:
 
     void mouseMove (const juce::MouseEvent& e) override
     {
-        const int row = rowAt (e.getPosition());
-        if (row != hover) { hover = row; setTooltip (row >= 0 ? "Play " + entries[(size_t) row].name : juce::String()); repaint(); }
+        int row = rowAt (e.getPosition());
+        if (row >= 0 && entries[(size_t) row].row != Row::sound) row = -1;
+        if (row != hover)
+        {
+            hover = row;
+            setTooltip (row >= 0 ? "Play " + entries[(size_t) row].name : juce::String());
+            setMouseCursor (row >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
     }
     void mouseExit (const juce::MouseEvent&) override { if (hover != -1) { hover = -1; repaint(); } }
     void mouseUp (const juce::MouseEvent& e) override
@@ -204,7 +227,21 @@ public:
         if (e.getDistanceFromDragStart() > 6)
             return;
         const int row = rowAt (e.getPosition());
-        if (row >= 0) owner.pickListedSound (row);
+        if (row >= 0 && entries[(size_t) row].row == Row::sound) owner.playSound (entries[(size_t) row].file);
+    }
+
+    // the n-th sound of one group (the player's own, or the built-in ones), and its row
+    int rowOf (int n, bool builtIn) const
+    {
+        for (int i = 0; i < (int) entries.size(); ++i)
+            if (entries[(size_t) i].row == Row::sound && entries[(size_t) i].builtIn == builtIn && n-- == 0) return i;
+        return -1;
+    }
+    int count (bool builtIn) const
+    {
+        int c = 0;
+        for (const auto& e : entries) c += e.row == Row::sound && e.builtIn == builtIn ? 1 : 0;
+        return c;
     }
 
     std::vector<Entry> entries;
@@ -222,7 +259,7 @@ HomeView::HomeView (StacksAudioProcessor& p)
     for (const auto& k : kKinds)
     {
         auto tile = std::make_unique<Tile> (k.name, k.blurb, juce::Colour (k.colour));
-        tile->onClick = [this, name = juce::String (k.name)] { pick (name); };
+        tile->onClick = [this, t = tile.get(), name = juce::String (k.name)] { showKindMenu (name, *t); };
         addAndMakeVisible (*tile);
         tiles.push_back (std::move (tile));
     }
@@ -258,21 +295,27 @@ HomeView::HomeView (StacksAudioProcessor& p)
     addChildComponent (clearMixButton);
 
     // ---- the left ---------------------------------------------------------------
-    keepButton.setTooltip ("Keep the sound you are hearing: it goes into My sounds, and it is there every time you come back");
+    keepButton.setTooltip ("Keep the sound you are hearing: it goes to the top of Your sounds on the left, there every time you come back");
     keepButton.setColour (juce::TextButton::buttonColourId, colours::accentDim);
     keepButton.onClick = [this] { keepThisSound(); };
     addAndMakeVisible (keepButton);
-    for (auto* b : { &mineTab, &startersTab })
+    // Which kind of sound the list shows: All, or one kind (the same kinds as the tiles).
     {
-        styleAsTab (*b);
-        b->setColour (juce::TextButton::buttonOnColourId, colours::accent);
-        addAndMakeVisible (*b);
+        juce::StringArray kinds { "" };
+        for (const auto& k : kKinds) kinds.add (k.name);
+        for (const auto& kind : kinds)
+        {
+            auto b = std::make_unique<juce::TextButton> (kind.isEmpty() ? juce::String ("All") : kind);
+            styleAsTab (*b);
+            b->setColour (juce::TextButton::buttonOnColourId, kind.isEmpty() ? colours::accentDim : kindColour (kind).withAlpha (0.55f));
+            b->getProperties().set ("kind", kind);
+            b->setTooltip (kind.isEmpty() ? "Every sound: yours first, then the built-in ones kind by kind" : "Only " + kind.toLowerCase() + " sounds, yours and built-in");
+            b->setToggleState (kind.isEmpty(), juce::dontSendNotification);
+            b->onClick = [this, kind] { showKind (kind); };
+            addAndMakeVisible (*b);
+            kindButtons.push_back (std::move (b));
+        }
     }
-    mineTab.setTooltip ("The sounds you kept, newest first");
-    startersTab.setTooltip ("Sounds that come with Cuttlefish, to play or to grow from");
-    mineTab.onClick = [this] { showStarters (false); };
-    startersTab.onClick = [this] { showStarters (true); };
-    mineTab.setToggleState (true, juce::dontSendNotification);
     sounds = std::make_unique<SoundList> (*this);
     soundsViewport.setViewedComponent (sounds.get(), false);
     soundsViewport.setScrollBarsShown (true, false);
@@ -319,7 +362,8 @@ HomeView::HomeView (StacksAudioProcessor& p)
     openSynthButton.onClick = [this] { if (onOpenSynth) onOpenSynth(); };
     addAndMakeVisible (openSynthButton);
 
-    for (auto* b : { &growButton, &closeButton, &mediumButton, &farButton, &clearMixButton, &keepButton, &mineTab, &startersTab, &pluckButton, &padButton, &openSynthButton })
+    for (auto& b : kindButtons) quiet (*b);
+    for (auto* b : { &growButton, &closeButton, &mediumButton, &farButton, &clearMixButton, &keepButton, &pluckButton, &padButton, &openSynthButton })
         quiet (*b);
 
     processor.labBroadcaster.addChangeListener (this);
@@ -379,6 +423,94 @@ juce::String HomeView::shownKind() const
     return seed.endsWith (" ideas") ? seed.dropLastCharacters (6) : juce::String();
 }
 
+namespace
+{
+    // A name as a person reads it: an all-lowercase file name ("growling bass") gets capitals.
+    juce::String displayName (const juce::File& f)
+    {
+        auto name = f.getFileNameWithoutExtension();
+        if (name != name.toLowerCase())
+            return name;
+        juce::StringArray words;
+        words.addTokens (name, " ", "");
+        static const juce::StringArray small { "of", "the", "a", "an", "and", "in", "on", "with", "to" };
+        for (int i = 0; i < words.size(); ++i)
+            if (words[i].isNotEmpty() && (i == 0 || ! small.contains (words[i])))
+                words.set (i, words[i].substring (0, 1).toUpperCase() + words[i].substring (1));
+        return words.joinIntoString (" ");
+    }
+}
+
+// A kind tile: start fresh (five new sounds of that kind), or start from a sound of that kind, a
+// starter or one of the player's own, and grow five from it.
+void HomeView::showKindMenu (const juce::String& kind, juce::Component& tile)
+{
+    if (processor.isBusy())
+        return;
+    const auto root = StacksAudioProcessor::libraryRoot();
+    const auto wanted = tasteKind (kind);
+
+    juce::Array<juce::File> starters, mine;
+    juce::StringArray folders { kind };
+    if (kind == "Texture") folders.add ("Drone");
+    for (const auto& folder : folders)
+        starters.addArray (root.getChildFile ("Factory").getChildFile (folder).findChildFiles (juce::File::findFiles, false, "*.json"));
+    for (const auto& f : root.findChildFiles (juce::File::findFiles, true, "*.json"))
+        if (! f.isAChildOf (root.getChildFile ("Factory")) && ! holdsNoSounds (f, root) && tasteKind (kindWrittenIn (f)) == wanted)
+            mine.add (f);
+    starters.sort();
+    mine.sort();
+
+    std::vector<juce::File> files;   // menu id 100 + index
+    auto fill = [&files] (juce::PopupMenu& menu, const juce::Array<juce::File>& from)
+    {
+        for (const auto& f : from)
+        {
+            if (menu.getNumItems() >= 60) break;
+            menu.addItem (100 + (int) files.size(), displayName (f));
+            files.push_back (f);
+        }
+    };
+    juce::PopupMenu fromStarters, fromMine;
+    fill (fromStarters, starters);
+    fill (fromMine, mine);
+
+    const auto plural = kind.toLowerCase() + (kind == "Keys" ? "" : "s");
+    juce::PopupMenu menu;
+    menu.addItem (1, "Five new " + plural + ", from scratch");
+    menu.addSeparator();
+    menu.addSectionHeader ("Or grow five from one of these");
+    if (fromMine.getNumItems() > 0)     menu.addSubMenu ("Your " + plural, fromMine);
+    else                                menu.addItem (3, "Your " + plural + " (none kept yet)", false);
+    if (fromStarters.getNumItems() > 0) menu.addSubMenu ("Built-in " + plural, fromStarters);
+    else                                menu.addItem (2, "Built-in " + plural + " (none installed)", false);
+
+    juce::Component::SafePointer<HomeView> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&tile).withMinimumWidth (260),
+                        [safe, kind, files] (int result)
+                        {
+                            if (safe == nullptr || result <= 0) return;
+                            if (result == 1) safe->pick (kind);
+                            else if (result >= 100 && result - 100 < (int) files.size()) safe->growFromSound (files[(size_t) (result - 100)]);
+                        });
+}
+
+// The sound becomes the one playing, and five grow from it, as different as the buttons in step 3 say.
+void HomeView::growFromSound (const juce::File& file)
+{
+    if (processor.isBusy())
+        return;
+    note.clear();
+    if (! processor.loadLibraryPatch (file))
+    {
+        note = "Couldn't open \"" + file.getFileNameWithoutExtension() + "\": the file isn't a sound that can be read.";
+        refresh();
+        return;
+    }
+    processor.requestEvolve ("", variation);
+    refresh();
+}
+
 // Step 3: five more like the one playing (or one that takes something from each sound in the mix).
 // While a batch is growing the same button stops it; what has landed stays.
 void HomeView::grow()
@@ -400,8 +532,10 @@ void HomeView::makeItA (const juce::String& shape)
 }
 
 //==============================================================================
-// My sounds. Everything in the library that is a sound and not one of the starters, newest first; or the
-// starters, kind by kind.
+// Every sound in one list. First the player's own (everything in the library that is a sound and not
+// built in), newest first; then the built-in ones, kind by kind, A to Z. The kind buttons above the
+// list narrow both groups to one kind.
+
 void HomeView::rescanSounds()
 {
     lastScanMs = juce::Time::getMillisecondCounter();
@@ -409,79 +543,99 @@ void HomeView::rescanSounds()
     const auto root = StacksAudioProcessor::libraryRoot();
     const auto factory = root.getChildFile ("Factory");
     juce::Array<juce::File> files;
-    if (starters)
-        files = factory.findChildFiles (juce::File::findFiles, true, "*.json");
-    else
-        for (const auto& f : root.findChildFiles (juce::File::findFiles, true, "*.json"))
-            if (! f.isAChildOf (factory) && ! holdsNoSounds (f, root)) files.add (f);
-
-    // The list holds 500. For a bigger library those are the 500 changed most recently (they used to be
-    // whichever 500 the folder happened to list first, so a sound just kept could be missing).
-    struct Dated { juce::File file; juce::int64 modified; };
-    std::vector<Dated> dated;
-    dated.reserve ((size_t) files.size());
-    for (const auto& f : files)
-        dated.push_back ({ f, f.getLastModificationTime().toMilliseconds() });
-    if (dated.size() > 500)
-    {
-        std::partial_sort (dated.begin(), dated.begin() + 500, dated.end(), [] (const Dated& a, const Dated& b) { return a.modified > b.modified; });
-        dated.resize (500);
-    }
+    for (const auto& f : root.findChildFiles (juce::File::findFiles, true, "*.json"))
+        if (! holdsNoSounds (f, root)) files.add (f);
 
     struct Found { SoundList::Entry entry; juce::int64 modified; int kindOrder; };
-    std::vector<Found> found;
+    std::vector<Found> mine, builtIn;
     std::map<juce::String, std::pair<juce::int64, juce::String>> kindsNow;   // the files still there, for the next scan
-    for (const auto& d : dated)
+    const auto wantedKind = shownKindFilter.toLowerCase();
+    for (const auto& f : files)
     {
-        const auto& f = d.file;
         Found one;
+        one.modified = f.getLastModificationTime().toMilliseconds();
         one.entry.file = f;
-        one.entry.name = f.getFileNameWithoutExtension();
+        one.entry.name = displayName (f);
+        one.entry.builtIn = f.isAChildOf (factory);
         // The kind is read from the file once and again only when the file changes: a scan happens every
         // few seconds while the screen is up, and opening every file each time is work for nothing.
         const auto path = f.getFullPathName();
-        if (const auto known = kindOfFile.find (path); known != kindOfFile.end() && known->second.first == d.modified)
+        if (const auto known = kindOfFile.find (path); known != kindOfFile.end() && known->second.first == one.modified)
             one.entry.kind = known->second.second;
         else
             one.entry.kind = kindWrittenIn (f);
-        kindsNow[path] = { d.modified, one.entry.kind };
+        if (one.entry.builtIn && one.entry.kind.isEmpty())
+            one.entry.kind = f.getParentDirectory().getFileName();   // the folder it ships in says what it is
+        kindsNow[path] = { one.modified, one.entry.kind };
         one.entry.colour = kindColour (one.entry.kind);
-        one.modified = d.modified;
-        one.kindOrder = 99;
+        one.kindOrder = (int) std::size (kKinds);
         const auto kind = tasteKind (one.entry.kind);
         for (int k = 0; k < (int) std::size (kKinds); ++k)
-            if (kind == juce::String (kKinds[k].name).toLowerCase()) one.kindOrder = k;
-        found.push_back (std::move (one));
+            if (kind == juce::String (kKinds[k].name).toLowerCase() || (kind == "drone" && juce::String (kKinds[k].name) == "Texture")) one.kindOrder = k;
+        if (wantedKind.isNotEmpty() && (one.kindOrder >= (int) std::size (kKinds) || juce::String (kKinds[one.kindOrder].name).toLowerCase() != wantedKind))
+            continue;
+        (one.entry.builtIn ? builtIn : mine).push_back (std::move (one));
     }
-    if (starters)
-        std::sort (found.begin(), found.end(), [] (const Found& a, const Found& b) { return a.kindOrder != b.kindOrder ? a.kindOrder < b.kindOrder : a.entry.name.compareIgnoreCase (b.entry.name) < 0; });
-    else
-        std::sort (found.begin(), found.end(), [] (const Found& a, const Found& b) { return a.modified != b.modified ? a.modified > b.modified : a.entry.name.compareIgnoreCase (b.entry.name) < 0; });
-
     kindOfFile = std::move (kindsNow);
+    std::sort (mine.begin(), mine.end(), [] (const Found& a, const Found& b) { return a.modified != b.modified ? a.modified > b.modified : a.entry.name.compareIgnoreCase (b.entry.name) < 0; });
+    std::sort (builtIn.begin(), builtIn.end(), [] (const Found& a, const Found& b) { return a.kindOrder != b.kindOrder ? a.kindOrder < b.kindOrder : a.entry.name.compareIgnoreCase (b.entry.name) < 0; });
+    if (mine.size() > 300) mine.resize (300);   // the 300 changed most recently
+
+    using Row = SoundList::Row;
     std::vector<SoundList::Entry> entries;
-    for (auto& f : found) entries.push_back (std::move (f.entry));
+    auto heading = [&entries] (const juce::String& text, juce::Colour colour) { SoundList::Entry h; h.row = Row::heading; h.name = text; h.colour = colour; entries.push_back (h); };
+    auto noteRow = [&entries] (const juce::String& text) { SoundList::Entry n; n.row = Row::note; n.name = text; entries.push_back (n); };
+    const auto kindWord = shownKindFilter.isEmpty() ? juce::String ("sounds") : shownKindFilter.toLowerCase() + (shownKindFilter == "Keys" ? "" : "s");
+
+    heading ("Your " + kindWord, colours::accent);
+    if (mine.empty())
+        noteRow (shownKindFilter.isEmpty() ? "Keep a sound and it shows up here" : "None kept yet");
+    for (auto& f : mine) entries.push_back (std::move (f.entry));
+
+    if (shownKindFilter.isNotEmpty())
+        heading ("Built-in " + kindWord, kindColour (shownKindFilter));
+    int lastKind = -1;
+    for (auto& f : builtIn)
+    {
+        if (shownKindFilter.isEmpty() && f.kindOrder != lastKind)
+        {
+            lastKind = f.kindOrder;
+            heading (f.kindOrder < (int) std::size (kKinds) ? juce::String (kKinds[f.kindOrder].name) : juce::String ("Other"), f.entry.colour);
+        }
+        entries.push_back (std::move (f.entry));
+    }
+    if (builtIn.empty()) noteRow ("No built-in sounds are installed");
+
     sounds->setEntries (std::move (entries), juce::jmax (10, soundsViewport.getMaximumVisibleWidth()));
-    mineTab.setToggleState (! starters, juce::dontSendNotification);
-    startersTab.setToggleState (starters, juce::dontSendNotification);
+    for (auto& b : kindButtons)
+        b->setToggleState (b->getProperties()["kind"].toString() == shownKindFilter, juce::dontSendNotification);
     repaint (sidebarArea);
 }
 
-int HomeView::soundsListed() const                 { return (int) sounds->entries.size(); }
-juce::String HomeView::soundListed (int row) const { return row >= 0 && row < soundsListed() ? sounds->entries[(size_t) row].name : juce::String(); }
-
-void HomeView::showStarters (bool on)
+int HomeView::soundsListed (bool builtIn) const                 { return sounds->count (builtIn); }
+juce::String HomeView::soundListed (int n, bool builtIn) const
 {
-    starters = on;
+    const int row = sounds->rowOf (n, builtIn);
+    return row >= 0 ? sounds->entries[(size_t) row].file.getFileNameWithoutExtension() : juce::String();
+}
+
+void HomeView::showKind (const juce::String& kind)
+{
+    shownKindFilter = kind;
     soundsViewport.setViewPosition (0, 0);
     rescanSounds();
 }
 
-void HomeView::pickListedSound (int row)
+void HomeView::pickListedSound (int n, bool builtIn)
 {
-    if (row < 0 || row >= soundsListed() || processor.isBusy())
+    const int row = sounds->rowOf (n, builtIn);
+    if (row >= 0) playSound (sounds->entries[(size_t) row].file);
+}
+
+void HomeView::playSound (const juce::File& file)
+{
+    if (processor.isBusy())
         return;
-    const auto file = sounds->entries[(size_t) row].file;
     note.clear();
     if (! processor.loadLibraryPatch (file))
     {
@@ -492,7 +646,7 @@ void HomeView::pickListedSound (int row)
     refresh();
 }
 
-// The playing sound goes into My sounds. One that is already there and has not been changed since is
+// The playing sound goes into Your sounds. One that is already there and has not been changed since is
 // not kept twice: its row lights up.
 void HomeView::keepThisSound()
 {
@@ -513,12 +667,15 @@ void HomeView::keepThisSound()
         kept = file.getFileNameWithoutExtension();
     }
     if (note.startsWith ("Couldn't keep")) note.clear();   // it worked this time
-    starters = false;
     keptName = kept;
     keptAtMs = juce::Time::getMillisecondCounter();
     rescanSounds();
     for (int i = 0; i < soundsListed(); ++i)   // the kept one in view
-        if (soundListed (i) == kept) { soundsViewport.setViewPosition (0, juce::jmax (0, i * kSoundRow - soundsViewport.getHeight() / 2)); break; }
+        if (soundListed (i) == kept)
+        {
+            soundsViewport.setViewPosition (0, juce::jmax (0, sounds->rowOf (i, false) * kSoundRow - soundsViewport.getHeight() / 2));
+            break;
+        }
 }
 
 //==============================================================================
@@ -673,13 +830,21 @@ void HomeView::layout()
     // ---- the left: a title, Keep, the two tabs, the list
     {
         auto s = sidebarArea.reduced (10, 10);
-        s.removeFromTop (26);   // "My sounds", painted
+        s.removeFromTop (26);   // "Sounds", painted
         keepButton.setBounds (s.removeFromTop (38));
         s.removeFromTop (10);
-        auto tabs = s.removeFromTop (22);
-        mineTab.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2));
-        startersTab.setBounds (tabs);
-        s.removeFromTop (6);
+        for (int line = 0; line < 2; ++line)   // All Pad Keys Bass / Lead Pluck Bell Texture
+        {
+            auto chips = s.removeFromTop (22);
+            const int w = (chips.getWidth() - 3 * 3) / 4;
+            for (int i = line * 4; i < line * 4 + 4 && i < (int) kindButtons.size(); ++i)
+            {
+                kindButtons[(size_t) i]->setBounds (chips.removeFromLeft (w));
+                chips.removeFromLeft (3);
+            }
+            s.removeFromTop (3);
+        }
+        s.removeFromTop (3);
         soundsArea = s;
         soundsViewport.setBounds (s);
     }
@@ -783,15 +948,7 @@ void HomeView::paint (juce::Graphics& g)
     StacksLookAndFeel::drawCard (g, sidebarArea.toFloat(), 8.0f);
     g.setColour (colours::text);
     g.setFont (StacksLookAndFeel::font (16.0f, true));
-    g.drawText ("My sounds", sidebarArea.reduced (12, 10).removeFromTop (24), juce::Justification::centredLeft);
-    if (soundsListed() == 0)
-    {
-        g.setColour (colours::muted);
-        g.setFont (StacksLookAndFeel::font (12.5f));
-        g.drawFittedText (starters ? "No starter sounds are installed."
-                                   : "Nothing kept yet.\n\nWhen you hear a sound you like, press Keep this sound. It will be here every time you come back.",
-                          soundsArea.reduced (8, 10), juce::Justification::topLeft, 8);
-    }
+    g.drawText ("Sounds", sidebarArea.reduced (12, 10).removeFromTop (24), juce::Justification::centredLeft);
 
     // ---- the middle: 1, 2, 3 down a line ------------------------------------------
     {

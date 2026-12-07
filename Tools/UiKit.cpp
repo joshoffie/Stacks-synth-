@@ -1482,11 +1482,12 @@ static int simpleCheck (const juce::File& pictures)
     check (home.isVisible() && buttonNamed ("Simple") != nullptr && buttonNamed ("Simple")->getToggleState() && buttonNamed ("Advanced") != nullptr && ! buttonNamed ("Advanced")->getToggleState(),
            "it opens on the simple screen; the header switches between Simple and Advanced");
     check (buttonNamed ("MACROS") == nullptr, "there is no macros page any more: this screen is it");
-    check (home.soundsListed() == 0, "nothing kept yet: My sounds is empty and says how to fill it");
+    check (home.soundsListed() == 0, "nothing kept yet: Your sounds is empty and says how to fill it");
+    check (home.soundsListed (true) == 6, "the built-in sounds are in the same list, under their kinds (" + juce::String (home.soundsListed (true)) + " here)");
     shoot ("1 simple - first open");
-    home.showStarters (true);
-    check (home.soundsListed() == 6 && tasteKind (home.soundListed (0)) != "x", "the starter sounds are on their own tab (" + juce::String (home.soundsListed()) + " here)");
-    home.showStarters (false);
+    home.showKind ("Bass");
+    check (home.soundsListed (true) == 2, "the Bass button narrows the list to the basses (" + juce::String (home.soundsListed (true)) + " here)");
+    home.showKind ("");
 
     // ---- keep the sound that is playing
     const auto firstName = p->currentPatchName();
@@ -1554,10 +1555,9 @@ static int simpleCheck (const juce::File& pictures)
     home.pickListedSound (0);
     pump (4);
     check (juce::File (p->currentPatchFile()).getFileNameWithoutExtension() == newest && home.showingResults(), "and the one grown comes back with its family tree");
-    home.showStarters (true);
-    home.pickListedSound (0);
+    home.pickListedSound (0, true);
     pump (4);
-    check (juce::File (p->currentPatchFile()).isAChildOf (library.getChildFile ("Factory")), "a starter sound plays from its tab (\"" + p->currentPatchName() + "\")");
+    check (juce::File (p->currentPatchFile()).isAChildOf (library.getChildFile ("Factory")), "a built-in sound plays from the list (\"" + p->currentPatchName() + "\")");
     home.keepThisSound();
     pump (4);
     check (home.soundsListed() == 3, "and can be kept as one of the player's own");
