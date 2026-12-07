@@ -51,7 +51,8 @@ public:
     int soundsListed (bool builtIn = false) const;                 // the player's own sounds shown (or the built-in ones)
     juce::String soundListed (int n, bool builtIn = false) const;  // the n-th of them, by file name
     void pickListedSound (int n, bool builtIn = false);            // as a click on it
-    void showKind (const juce::String& kind);                      // the kind buttons above the list: "" = All
+    void showKind (const juce::String& kind);                      // the kind buttons above the built-in list: "" = All
+    void showBuiltIn (bool);                                       // the sidebar shows the built-in sounds (true) or the player's own
     void playSound (const juce::File&);
     void keepThisSound();
     void pickKind (const juce::String& kind)   { pick (kind); }
@@ -93,7 +94,9 @@ private:
     // ---- the left: my sounds ----------------------------------------------------
     juce::TextButton keepButton { "Keep this sound" };
     std::vector<std::unique_ptr<juce::TextButton>> kindButtons;   // All, Pad, Keys, ... above the list
-    juce::String shownKindFilter;                                 // the kind the list shows ("" = all)
+    juce::String shownKindFilter;                                 // the kind the built-in list shows ("" = all)
+    bool browsingBuiltIn = false;                                 // the sidebar shows the built-in sounds, not the player's own
+    juce::TextButton browseButton;                                // between the two
     juce::Viewport soundsViewport;
     std::unique_ptr<SoundList> sounds;
     juce::uint32 lastScanMs = 0;

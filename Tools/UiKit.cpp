@@ -1482,12 +1482,16 @@ static int simpleCheck (const juce::File& pictures)
     check (home.isVisible() && buttonNamed ("Simple") != nullptr && buttonNamed ("Simple")->getToggleState() && buttonNamed ("Advanced") != nullptr && ! buttonNamed ("Advanced")->getToggleState(),
            "it opens on the simple screen; the header switches between Simple and Advanced");
     check (buttonNamed ("MACROS") == nullptr, "there is no macros page any more: this screen is it");
-    check (home.soundsListed() == 0, "nothing kept yet: Your sounds is empty and says how to fill it");
-    check (home.soundsListed (true) == 6, "the built-in sounds are in the same list, under their kinds (" + juce::String (home.soundsListed (true)) + " here)");
+    check (home.soundsListed() == 0 && home.soundsListed (true) == 0, "nothing kept yet: Your sounds is empty, says how to fill it, and shows no built-in sounds");
     shoot ("1 simple - first open");
+    home.showBuiltIn (true);
+    check (home.soundsListed (true) == 6 && home.soundsListed() == 0, "the built-in sounds are a view of their own, under their kinds (" + juce::String (home.soundsListed (true)) + " here)");
     home.showKind ("Bass");
-    check (home.soundsListed (true) == 2, "the Bass button narrows the list to the basses (" + juce::String (home.soundsListed (true)) + " here)");
+    check (home.soundsListed (true) == 2, "the Bass button narrows them to the basses (" + juce::String (home.soundsListed (true)) + " here)");
     home.showKind ("");
+    pump (2);
+    shoot ("1b simple - built-in sounds");
+    home.showBuiltIn (false);
 
     // ---- keep the sound that is playing
     const auto firstName = p->currentPatchName();
@@ -1555,6 +1559,7 @@ static int simpleCheck (const juce::File& pictures)
     home.pickListedSound (0);
     pump (4);
     check (juce::File (p->currentPatchFile()).getFileNameWithoutExtension() == newest && home.showingResults(), "and the one grown comes back with its family tree");
+    home.showBuiltIn (true);
     home.pickListedSound (0, true);
     pump (4);
     check (juce::File (p->currentPatchFile()).isAChildOf (library.getChildFile ("Factory")), "a built-in sound plays from the list (\"" + p->currentPatchName() + "\")");

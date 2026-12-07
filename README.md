@@ -58,13 +58,14 @@ that is playing; they differ in how much of it they show.
 want", for someone who has never seen a synthesizer (`Source/HomeView.*`). It
 took the place of the old Home screen and of the page of macro knobs:
 
-- *Left, Sounds:* every sound in one list. **Your sounds** first (the ones you
-  kept, newest first), then the built-in ones under a heading per kind. The
-  buttons above it (All, Pad, Keys, Bass, Lead, Pluck, Bell, Texture) show one
-  kind at a time. One click plays a sound. **Keep this sound** puts the playing
-  sound at the top of Your sounds, as a file in the library's `My Sounds`
-  folder; an unchanged sound is not kept twice (a Freeze, a drawn LFO shape,
-  the step lane and a new sample count as changes, like a knob).
+- *Left, Your sounds:* only the sounds you kept, newest first. One click
+  plays one. **Keep this sound** puts the playing sound at the top, as a file
+  in the library's `My Sounds` folder; an unchanged sound is not kept twice (a
+  Freeze, a drawn LFO shape, the step lane and a new sample count as changes,
+  like a knob). **Browse built-in sounds** at the bottom swaps the list for the
+  sounds that come with Cuttlefish, under a heading per kind, with buttons
+  (All, Pad, Keys, Bass, Lead, Pluck, Bell, Texture) to show one kind; **Back
+  to your sounds** returns. The two are never mixed.
 - A kind tile in step 1 opens a short menu: five new sounds of that kind from
   scratch, or grow five from one of your sounds or one of the built-in ones of
   that kind.

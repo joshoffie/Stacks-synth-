@@ -321,6 +321,9 @@ HomeView::HomeView (StacksAudioProcessor& p)
     soundsViewport.setScrollBarsShown (true, false);
     soundsViewport.setScrollBarThickness (6);
     addAndMakeVisible (soundsViewport);
+    browseButton.onClick = [this] { showBuiltIn (! browsingBuiltIn); };
+    addAndMakeVisible (browseButton);
+    for (auto& b : kindButtons) b->setVisible (false);   // they belong to the built-in view
 
     // ---- the right ----------------------------------------------------------------
     struct Dial { P param; const char* caption; juce::Colour colour; const char* tip; };
@@ -363,6 +366,7 @@ HomeView::HomeView (StacksAudioProcessor& p)
     addAndMakeVisible (openSynthButton);
 
     for (auto& b : kindButtons) quiet (*b);
+    quiet (browseButton);
     for (auto* b : { &growButton, &closeButton, &mediumButton, &farButton, &clearMixButton, &keepButton, &pluckButton, &padButton, &openSynthButton })
         quiet (*b);
 
@@ -587,28 +591,42 @@ void HomeView::rescanSounds()
     auto noteRow = [&entries] (const juce::String& text) { SoundList::Entry n; n.row = Row::note; n.name = text; entries.push_back (n); };
     const auto kindWord = shownKindFilter.isEmpty() ? juce::String ("sounds") : shownKindFilter.toLowerCase() + (shownKindFilter == "Keys" ? "" : "s");
 
-    heading ("Your " + kindWord, colours::accent);
-    if (mine.empty())
-        noteRow (shownKindFilter.isEmpty() ? "Keep a sound and it shows up here" : "None kept yet");
-    for (auto& f : mine) entries.push_back (std::move (f.entry));
-
-    if (shownKindFilter.isNotEmpty())
-        heading ("Built-in " + kindWord, kindColour (shownKindFilter));
-    int lastKind = -1;
-    for (auto& f : builtIn)
+    // Two views, never mixed: the player's own sounds, or the built-in ones (with the kind buttons).
+    if (! browsingBuiltIn)
     {
-        if (shownKindFilter.isEmpty() && f.kindOrder != lastKind)
+        if (mine.empty())
         {
-            lastKind = f.kindOrder;
-            heading (f.kindOrder < (int) std::size (kKinds) ? juce::String (kKinds[f.kindOrder].name) : juce::String ("Other"), f.entry.colour);
+            noteRow ("Nothing kept yet.");
+            noteRow ("When you hear a sound you like,");
+            noteRow ("press Keep this sound.");
         }
-        entries.push_back (std::move (f.entry));
+        for (auto& f : mine) entries.push_back (std::move (f.entry));
     }
-    if (builtIn.empty()) noteRow ("No built-in sounds are installed");
+    else
+    {
+        int lastKind = -1;
+        for (auto& f : builtIn)
+        {
+            if (shownKindFilter.isEmpty() && f.kindOrder != lastKind)
+            {
+                lastKind = f.kindOrder;
+                heading (f.kindOrder < (int) std::size (kKinds) ? juce::String (kKinds[f.kindOrder].name) : juce::String ("Other"), f.entry.colour);
+            }
+            entries.push_back (std::move (f.entry));
+        }
+        if (builtIn.empty()) noteRow (shownKindFilter.isEmpty() ? "No built-in sounds are installed" : "No built-in " + kindWord);
+    }
+    juce::ignoreUnused (heading);
 
     sounds->setEntries (std::move (entries), juce::jmax (10, soundsViewport.getMaximumVisibleWidth()));
     for (auto& b : kindButtons)
+    {
         b->setToggleState (b->getProperties()["kind"].toString() == shownKindFilter, juce::dontSendNotification);
+        b->setVisible (browsingBuiltIn);
+    }
+    browseButton.setButtonText (browsingBuiltIn ? juce::String::fromUTF8 ("\xe2\x86\x90  Back to your sounds") : juce::String::fromUTF8 ("Browse built-in sounds  \xe2\x86\x92"));
+    browseButton.setTooltip (browsingBuiltIn ? "Back to the sounds you kept" : "The sounds that come with Cuttlefish, by kind: play one, keep it, or grow from it");
+    layout();   // (the kind buttons come and go with the view)
     repaint (sidebarArea);
 }
 
@@ -617,6 +635,13 @@ juce::String HomeView::soundListed (int n, bool builtIn) const
 {
     const int row = sounds->rowOf (n, builtIn);
     return row >= 0 ? sounds->entries[(size_t) row].file.getFileNameWithoutExtension() : juce::String();
+}
+
+void HomeView::showBuiltIn (bool on)
+{
+    browsingBuiltIn = on;
+    soundsViewport.setViewPosition (0, 0);
+    rescanSounds();
 }
 
 void HomeView::showKind (const juce::String& kind)
@@ -667,6 +692,7 @@ void HomeView::keepThisSound()
         kept = file.getFileNameWithoutExtension();
     }
     if (note.startsWith ("Couldn't keep")) note.clear();   // it worked this time
+    browsingBuiltIn = false;   // the kept sound is shown where it now is
     keptName = kept;
     keptAtMs = juce::Time::getMillisecondCounter();
     rescanSounds();
@@ -830,10 +856,12 @@ void HomeView::layout()
     // ---- the left: a title, Keep, the two tabs, the list
     {
         auto s = sidebarArea.reduced (10, 10);
-        s.removeFromTop (26);   // "Sounds", painted
+        s.removeFromTop (26);   // "Your sounds" or "Built-in sounds", painted
+        browseButton.setBounds (s.removeFromBottom (32));
+        s.removeFromBottom (8);
         keepButton.setBounds (s.removeFromTop (38));
         s.removeFromTop (10);
-        for (int line = 0; line < 2; ++line)   // All Pad Keys Bass / Lead Pluck Bell Texture
+        for (int line = 0; line < 2 && browsingBuiltIn; ++line)   // All Pad Keys Bass / Lead Pluck Bell Texture
         {
             auto chips = s.removeFromTop (22);
             const int w = (chips.getWidth() - 3 * 3) / 4;
@@ -844,7 +872,7 @@ void HomeView::layout()
             }
             s.removeFromTop (3);
         }
-        s.removeFromTop (3);
+        if (browsingBuiltIn) s.removeFromTop (3);
         soundsArea = s;
         soundsViewport.setBounds (s);
     }
@@ -948,7 +976,7 @@ void HomeView::paint (juce::Graphics& g)
     StacksLookAndFeel::drawCard (g, sidebarArea.toFloat(), 8.0f);
     g.setColour (colours::text);
     g.setFont (StacksLookAndFeel::font (16.0f, true));
-    g.drawText ("Sounds", sidebarArea.reduced (12, 10).removeFromTop (24), juce::Justification::centredLeft);
+    g.drawText (browsingBuiltIn ? "Built-in sounds" : "Your sounds", sidebarArea.reduced (12, 10).removeFromTop (24), juce::Justification::centredLeft);
 
     // ---- the middle: 1, 2, 3 down a line ------------------------------------------
     {
