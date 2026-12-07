@@ -297,7 +297,7 @@ HomeView::HomeView (StacksAudioProcessor& p)
     // ---- the left ---------------------------------------------------------------
     keepButton.setTooltip ("Keep the sound you are hearing: it goes to the top of Your sounds on the left, there every time you come back");
     keepButton.setColour (juce::TextButton::buttonColourId, colours::accentDim);
-    keepButton.onClick = [this] { keepThisSound(); };
+    keepButton.onClick = [this] { showKeepDialog(); };
     addAndMakeVisible (keepButton);
     // Which kind of sound the list shows: All, or one kind (the same kinds as the tiles).
     {
@@ -445,6 +445,94 @@ namespace
     }
 }
 
+// The sounds a player saved themselves: everything in the library that is a sound, except the built-in
+// ones (Factory) and the review copies a tuning session leaves (Regrown). Samples, ratings and a skin
+// are not sounds at all.
+bool HomeView::isPlayersOwn (const juce::File& f)
+{
+    const auto root = StacksAudioProcessor::libraryRoot();
+    for (const char* notTheirs : { "Factory", "Regrown" })
+        if (f == root.getChildFile (notTheirs) || f.isAChildOf (root.getChildFile (notTheirs)))
+            return false;
+    return ! StacksAudioProcessor::holdsNoSounds (f);
+}
+
+// Keep this sound: the same save as the Lab's Save and the library's Save here. A name, a folder of the
+// player's own (My Sounds first), and for a sound that came from one of their files, a choice between a
+// new file and overwriting that one.
+void HomeView::showKeepDialog()
+{
+    const auto root = StacksAudioProcessor::libraryRoot();
+    const auto mySounds = root.getChildFile ("My Sounds");
+    mySounds.createDirectory();
+    std::vector<juce::File> folders;
+    juce::StringArray names;
+    int selected = 0;
+    for (const auto& folder : processor.libraryFolders())
+    {
+        if (folder != root && ! isPlayersOwn (folder)) continue;
+        if (folder == mySounds) selected = (int) folders.size();
+        names.add (folder == root ? juce::String ("Library (top level)") : folder.getRelativePathFrom (root));
+        folders.push_back (folder);
+    }
+
+    const juce::File original (processor.currentPatchFile());
+    const bool fromOwnFile = original.existsAsFile() && isPlayersOwn (original);
+    const auto originalName = original.getFileNameWithoutExtension();
+    if (fromOwnFile)
+        for (int i = 0; i < (int) folders.size(); ++i)
+            if (folders[(size_t) i] == original.getParentDirectory()) selected = i;
+
+    auto* w = new juce::AlertWindow ("Keep this sound",
+                                     fromOwnFile ? "This sound came from \"" + originalName + "\"" + (processor.currentIsEdited() ? " and you've changed it." : ".")
+                                                 : juce::String ("Saves exactly what you're hearing, with every change you made."),
+                                     juce::MessageBoxIconType::NoIcon);
+    w->addTextEditor ("name", fromOwnFile ? originalName + " 2" : processor.currentPatchName(), "Name");
+    w->addComboBox ("folder", names, "Folder");
+    w->getComboBoxComponent ("folder")->setSelectedItemIndex (selected, juce::dontSendNotification);
+    w->addButton (fromOwnFile ? "Save as new" : "Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    if (fromOwnFile)
+        w->addButton ("Overwrite \"" + originalName + "\"", 2);
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<HomeView> (this), w, folders, original, originalName] (int result)
+    {
+        auto* self = safe.getComponent();
+        if (self == nullptr || result == 0) return;
+        juce::File file;
+        if (result == 2)
+            file = self->processor.savePreset (originalName, original.getParentDirectory(), false);
+        else
+        {
+            const int idx = w->getComboBoxComponent ("folder")->getSelectedItemIndex();
+            const auto folder = idx >= 0 && idx < (int) folders.size() ? folders[(size_t) idx] : StacksAudioProcessor::libraryRoot().getChildFile ("My Sounds");
+            file = self->processor.savePreset (w->getTextEditorContents ("name"), folder, true);
+        }
+        self->showKept (file);
+    }), true);
+}
+
+// After a save: the sound lights up in Your sounds, in view; or the screen says why it could not be saved.
+void HomeView::showKept (const juce::File& file)
+{
+    if (file == juce::File())
+    {
+        note = "Couldn't keep it: that folder can't be written.";
+        refresh();
+        return;
+    }
+    if (note.startsWith ("Couldn't keep")) note.clear();
+    browsingBuiltIn = false;
+    keptName = file.getFileNameWithoutExtension();
+    keptAtMs = juce::Time::getMillisecondCounter();
+    rescanSounds();
+    for (int i = 0; i < soundsListed(); ++i)
+        if (soundListed (i) == keptName)
+        {
+            soundsViewport.setViewPosition (0, juce::jmax (0, sounds->rowOf (i, false) * kSoundRow - soundsViewport.getHeight() / 2));
+            break;
+        }
+}
+
 // A kind tile: start fresh (five new sounds of that kind), or start from a sound of that kind, a
 // starter or one of the player's own, and grow five from it.
 void HomeView::showKindMenu (const juce::String& kind, juce::Component& tile)
@@ -460,7 +548,7 @@ void HomeView::showKindMenu (const juce::String& kind, juce::Component& tile)
     for (const auto& folder : folders)
         starters.addArray (root.getChildFile ("Factory").getChildFile (folder).findChildFiles (juce::File::findFiles, false, "*.json"));
     for (const auto& f : root.findChildFiles (juce::File::findFiles, true, "*.json"))
-        if (! f.isAChildOf (root.getChildFile ("Factory")) && ! holdsNoSounds (f, root) && tasteKind (kindWrittenIn (f)) == wanted)
+        if (isPlayersOwn (f) && tasteKind (kindWrittenIn (f)) == wanted)
             mine.add (f);
     starters.sort();
     mine.sort();
@@ -548,7 +636,7 @@ void HomeView::rescanSounds()
     const auto factory = root.getChildFile ("Factory");
     juce::Array<juce::File> files;
     for (const auto& f : root.findChildFiles (juce::File::findFiles, true, "*.json"))
-        if (! holdsNoSounds (f, root)) files.add (f);
+        if (f.isAChildOf (factory) || isPlayersOwn (f)) files.add (f);
 
     struct Found { SoundList::Entry entry; juce::int64 modified; int kindOrder; };
     std::vector<Found> mine, builtIn;

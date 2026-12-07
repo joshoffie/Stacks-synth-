@@ -1482,7 +1482,10 @@ static int simpleCheck (const juce::File& pictures)
     check (home.isVisible() && buttonNamed ("Simple") != nullptr && buttonNamed ("Simple")->getToggleState() && buttonNamed ("Advanced") != nullptr && ! buttonNamed ("Advanced")->getToggleState(),
            "it opens on the simple screen; the header switches between Simple and Advanced");
     check (buttonNamed ("MACROS") == nullptr, "there is no macros page any more: this screen is it");
-    check (home.soundsListed() == 0 && home.soundsListed (true) == 0, "nothing kept yet: Your sounds is empty, says how to fill it, and shows no built-in sounds");
+    library.getChildFile ("Regrown").getChildFile ("Bass").createDirectory();   // review copies a tuning session left in the library
+    { Patch r; r.name = "Review Copy"; r.category = "Bass"; library.getChildFile ("Regrown").getChildFile ("Bass").getChildFile ("Review Copy.json").replaceWithText (r.toJson()); }
+    home.rescanSounds();
+    check (home.soundsListed() == 0 && home.soundsListed (true) == 0, "nothing kept yet: Your sounds is empty, says how to fill it, and shows no built-in sounds or review copies");
     shoot ("1 simple - first open");
     home.showBuiltIn (true);
     check (home.soundsListed (true) == 6 && home.soundsListed() == 0, "the built-in sounds are a view of their own, under their kinds (" + juce::String (home.soundsListed (true)) + " here)");

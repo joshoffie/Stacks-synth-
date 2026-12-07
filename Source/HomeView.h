@@ -54,7 +54,9 @@ public:
     void showKind (const juce::String& kind);                      // the kind buttons above the built-in list: "" = All
     void showBuiltIn (bool);                                       // the sidebar shows the built-in sounds (true) or the player's own
     void playSound (const juce::File&);
-    void keepThisSound();
+    void keepThisSound();                      // the checks: keep it at once in My Sounds (the button opens the save window)
+    void showKeepDialog();                     // Keep this sound: name, folder, save or overwrite, as Save here does
+    static bool isPlayersOwn (const juce::File&);   // a sound (or folder) the player saved, not a built-in or review copy
     void pickKind (const juce::String& kind)   { pick (kind); }
     void growFromListedFile (const juce::File& f) { growFromSound (f); }   // the checks: as "Start from a sound" in a tile's menu
     void growMore()                            { grow(); }
@@ -102,7 +104,8 @@ private:
     juce::uint32 lastScanMs = 0;
     bool scanWanted = true;
     std::map<juce::String, std::pair<juce::int64, juce::String>> kindOfFile;   // path -> (when the file last changed, the kind written in it)
-    juce::String shownKind() const;       // the kind the batch in the lab was asked for ("Pad"), or none
+    juce::String shownKind() const;
+    void showKept (const juce::File&);       // the kind the batch in the lab was asked for ("Pad"), or none
     juce::String keptName;                // the sound just kept, lit in the list for a moment
     juce::uint32 keptAtMs = 0;
 
